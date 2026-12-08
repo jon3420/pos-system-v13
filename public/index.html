@@ -7,6 +7,87 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700;900&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/css/main.css?v=fix18-10-hotfix24-UI">
+  <link rel="stylesheet" href="/css/migration-v2.css?v=r54-4-mbv2-1">
+  <link rel="stylesheet" href="/css/geo-intelligence.css?v=fix18-10-hotfix30-B5-R5-2-B1-5">
+  <link rel="stylesheet" href="/css/geo-map-settings.css?v=fix18-10-hotfix30-B5-R5-2-B3">
+  <link rel="stylesheet" href="/css/geo-heatmap.css?v=fix18-10-hotfix30-B5-R5-3-A1-1">
+  <link rel="stylesheet" href="/css/geo-visitor-layer.css?v=fix18-10-hotfix30-B5-R5-3-A1-2">
+<style id="ppa-sales-batchbar-style">
+/* R54.1：📦 商品販售管理「批次操作」分區（全部以 #ppa-sales-batchbar 為範圍，沿用 main.css 深色主題變數） */
+#ppa-sales-batchbar { margin: 0 0 10px; padding: 12px; border: 1px solid var(--border, #333); border-radius: var(--radius, 10px); background: var(--bg-panel, #1a1a1a); min-width: 0; max-width: 100%; }
+#ppa-sales-batchbar *, #ppa-sales-batchbar *::before, #ppa-sales-batchbar *::after { box-sizing: border-box; }
+#ppa-sales-batchbar .ppa-bb-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin-bottom: 10px; }
+#ppa-sales-batchbar .ppa-bb-title { margin: 0; font-size: 15px; font-weight: 700; color: var(--text-primary, #f0f0f0); }
+#ppa-sales-batchbar .ppa-bb-count { font-size: 13px; font-weight: 700; color: var(--accent, #f5a623); }
+#ppa-sales-batchbar .ppa-bb-hint { font-size: 12px; line-height: 1.3; color: var(--text-secondary, #999); }
+#ppa-sales-batchbar .ppa-bb-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 10px; align-items: start; }
+#ppa-sales-batchbar .ppa-bb-card { min-width: 0; padding: 10px 12px; border: 1px solid var(--border, #333); border-radius: var(--radius-sm, 6px); background: var(--bg-card, #222); }
+#ppa-sales-batchbar .ppa-bb-card-title { font-size: 13px; font-weight: 700; margin-bottom: 8px; color: var(--text-primary, #f0f0f0); }
+#ppa-sales-batchbar .ppa-bb-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+#ppa-sales-batchbar .ppa-bb-field { display: flex; align-items: center; gap: 6px; flex: 1 1 110px; min-width: 0; font-size: 13px; color: var(--text-secondary, #999); }
+#ppa-sales-batchbar .ppa-bb-field-label { white-space: nowrap; }
+#ppa-sales-batchbar .ppa-bb-input { flex: 1 1 auto; width: 100%; min-width: 0; min-height: 44px; padding: 6px 10px; font-size: 16px; font-family: var(--font-body, sans-serif); border-radius: var(--radius-sm, 6px); background: var(--bg-base, #0f0f0f); color: var(--text-primary, #f0f0f0); border: 1px solid var(--border, #333); }
+#ppa-sales-batchbar .ppa-bb-input:focus { border-color: var(--accent, #f5a623); }
+#ppa-sales-batchbar .ppa-bb-input:focus-visible { outline: 2px solid var(--accent, #f5a623); outline-offset: 2px; }
+#ppa-sales-batchbar .ppa-bb-unit { font-size: 13px; color: var(--text-secondary, #999); white-space: nowrap; }
+#ppa-sales-batchbar .ppa-bb-btn { min-height: 44px; padding: 8px 14px; white-space: nowrap; }
+#ppa-sales-batchbar .ppa-bb-btn:active:not(:disabled) { background: var(--bg-active, #333); }
+#ppa-sales-batchbar .ppa-bb-help { margin-top: 6px; min-height: 1.3em; font-size: 12px; line-height: 1.3; color: var(--text-secondary, #999); }
+#ppa-sales-batchbar button:focus-visible { outline: 2px solid var(--accent, #f5a623); outline-offset: 2px; }
+#ppa-sales-batchbar button:disabled:not(.ppa-bsw-opt) { opacity: .45; cursor: not-allowed; }
+#ppa-sales-batchbar .btn-secondary:disabled:hover { background: var(--bg-card, #222); border-color: var(--border, #333); }
+#ppa-sales-batchbar .btn-primary:disabled:hover { background: var(--accent, #f5a623); }
+#ppa-sales-batchbar .ppa-bb-other { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin-top: 12px; padding-top: 12px; border-top: 1px dashed var(--border, #333); }
+#ppa-sales-batchbar .ppa-bb-other-text { flex: 1 1 260px; min-width: 0; }
+#ppa-sales-batchbar .ppa-bb-other-text .ppa-bb-card-title { margin-bottom: 0; }
+#ppa-sales-batchbar .ppa-bb-other-text .ppa-bb-help { margin-top: 2px; }
+#ppa-sales-batchbar .ppa-bb-apply { min-height: 44px; padding: 8px 16px; font-size: 13px; font-weight: 500; }
+/* R54.2：販售狀態＝兩段膠囊（左 ✓ 販售／右 ✕ 停售）。它是「對勾選商品執行哪個動作」的控制，不代表商品目前狀態：平常兩邊都未選取。 */
+#ppa-sales-batchbar .ppa-bsw { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; min-height: 52px; padding: 3px; border: 2px solid var(--border, #333); border-radius: 999px; background: var(--bg-base, #0f0f0f); -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; touch-action: manipulation; transition: border-color .15s; }
+#ppa-sales-batchbar .ppa-bsw-opt { display: flex; align-items: center; justify-content: center; gap: 6px; min-width: 0; min-height: 44px; padding: 4px 10px; border: 1px solid transparent; border-radius: 999px; background: transparent; font-family: var(--font-body, sans-serif); font-size: 15px; font-weight: 700; line-height: 1.2; white-space: nowrap; color: var(--text-primary, #f0f0f0); cursor: pointer; transition: background-color .15s, border-color .15s, color .15s; }
+#ppa-sales-batchbar .ppa-bsw-ico { font-size: 16px; line-height: 1; }
+#ppa-sales-batchbar .ppa-bsw-opt-enable .ppa-bsw-ico { color: var(--success, #4caf50); }
+#ppa-sales-batchbar .ppa-bsw-opt-disable .ppa-bsw-ico { color: #ff8a80; }
+#ppa-sales-batchbar .ppa-bsw-opt-enable:hover:not(:disabled) { background: rgba(76, 175, 80, .14); border-color: rgba(76, 175, 80, .5); }
+#ppa-sales-batchbar .ppa-bsw-opt-disable:hover:not(:disabled) { background: rgba(229, 57, 53, .14); border-color: rgba(229, 57, 53, .5); }
+#ppa-sales-batchbar .ppa-bsw[data-state="enable"] { border-color: var(--success, #4caf50); }
+#ppa-sales-batchbar .ppa-bsw[data-state="enable"] .ppa-bsw-opt-enable { background: #2e7d32; border-color: var(--success, #4caf50); color: #fff; }
+#ppa-sales-batchbar .ppa-bsw[data-state="disable"] { border-color: var(--danger, #e53935); }
+#ppa-sales-batchbar .ppa-bsw[data-state="disable"] .ppa-bsw-opt-disable { background: var(--danger-dark, #c62828); border-color: var(--danger, #e53935); color: #fff; }
+#ppa-sales-batchbar .ppa-bsw .ppa-bsw-opt[aria-checked="true"] .ppa-bsw-ico { color: #fff; }
+#ppa-sales-batchbar .ppa-bsw-opt:focus-visible { outline: 2px solid var(--accent, #f5a623); outline-offset: 2px; }
+#ppa-sales-batchbar .ppa-bsw[aria-disabled="true"] { opacity: .5; }
+#ppa-sales-batchbar .ppa-bsw-opt:disabled { cursor: not-allowed; }
+#ppa-sales-batchbar .ppa-bsw[aria-busy="true"] { opacity: 1; }
+#ppa-sales-batchbar .ppa-bsw[aria-busy="true"] .ppa-bsw-opt[aria-checked="true"] { animation: ppa-bsw-pulse 1s ease-in-out infinite; }
+@keyframes ppa-bsw-pulse { 50% { opacity: .6; } }
+/* R54.2：總販售數量＋每筆限購＝共同設定群組；「確認設定」在兩區正下方、橫跨兩欄，一次套用兩個欄位。 */
+#ppa-sales-batchbar .ppa-bb-combo { min-width: 0; padding: 8px; border: 1px solid #4a4a4a; border-radius: var(--radius, 10px); background: rgba(245, 166, 35, .04); }
+#ppa-sales-batchbar .ppa-bb-combo-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+#ppa-sales-batchbar .ppa-bb-combo-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin-top: 8px; padding: 8px 4px 2px; border-top: 1px solid var(--border, #333); }
+#ppa-sales-batchbar .ppa-bb-combo-text { flex: 1 1 220px; min-width: 0; }
+#ppa-sales-batchbar .ppa-bb-combo-desc { font-size: 13px; font-weight: 700; line-height: 1.35; color: var(--text-primary, #f0f0f0); }
+#ppa-sales-batchbar .ppa-bb-combo-text .ppa-bb-help { margin-top: 2px; }
+#ppa-sales-batchbar .ppa-bb-combo-btn { flex: 0 0 auto; min-width: 132px; min-height: 44px; padding: 8px 18px; border: 1px solid var(--accent, #f5a623); border-radius: var(--radius-sm, 6px); background: var(--accent, #f5a623); color: #111; font-family: var(--font-body, sans-serif); font-size: 14px; font-weight: 700; white-space: nowrap; cursor: pointer; }
+#ppa-sales-batchbar .ppa-bb-combo-btn:hover:not(:disabled) { filter: brightness(1.08); }
+#ppa-sales-batchbar .ppa-bb-combo-btn:disabled:hover { filter: none; }
+#ppa-sales-batchbar .ppa-sr-only { position: absolute !important; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+#ppa-sales-msg { min-height: 1.4em; }
+@media (max-width: 1100px) {
+  #ppa-sales-batchbar .ppa-bb-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 768px) {
+  #ppa-sales-batchbar { padding: 10px; }
+  #ppa-sales-batchbar .ppa-bb-hint { flex: 1 1 100%; min-height: 1.3em; }
+  #ppa-sales-batchbar .ppa-bb-card-status .ppa-bb-help { min-height: 2.6em; }
+  #ppa-sales-batchbar .ppa-bb-combo-cards { grid-template-columns: minmax(0, 1fr); }
+  #ppa-sales-batchbar .ppa-bb-btn, #ppa-sales-batchbar .ppa-bb-apply, #ppa-sales-batchbar .ppa-bb-combo-btn { flex: 1 1 100%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #ppa-sales-batchbar .ppa-bsw, #ppa-sales-batchbar .ppa-bsw-opt { transition: none; }
+  #ppa-sales-batchbar .ppa-bsw .ppa-bsw-opt { animation: none !important; }
+}
+</style>
 </head>
 <body>
 
@@ -43,6 +124,9 @@
     </button>
     <button class="nav-btn" data-page="line_preorders" id="nav-btn-line_preorders" onclick="showPage('line_preorders')" style="display:none">
       <span class="nav-icon">📅</span><span>LINE預購</span>
+    </button>
+    <button class="nav-btn" data-page="popup_pickup" id="nav-btn-popup_pickup" onclick="showPage('popup_pickup')" style="display:none">
+      <span class="nav-icon">🚐</span><span>快閃取餐</span>
     </button>
     <button class="nav-btn" data-page="coupons" id="nav-btn-coupons" onclick="showPage('coupons')" style="display:none">
       <span class="nav-icon">🎟️</span><span>優惠券</span>
@@ -246,6 +330,8 @@
       <button onclick="openCardVisibilityModal()" style="font-size:12px;padding:4px 12px;border-radius:99px;border:1px solid var(--border,#334155);background:transparent;color:var(--text-secondary,#94a3b8);cursor:pointer">👁 顯示設定</button>
     </div>
     <div class="stat-cards" id="statCards"></div>
+    <!-- R54.4／MBV2-HF1-C5.2：LINE Pay 付款待核對（只有需要處理時才顯示） -->
+    <div id="lpReviewPanel" style="display:none"></div>
 
     <!-- 全部訂單 / 內用外帶 -->
     <div id="order-tab-all" class="order-tab-panel">
@@ -396,6 +482,11 @@
           style="padding:8px 18px;font-size:13px;font-weight:700;border:none;background:none;color:var(--text-muted,#64748b);border-bottom:2px solid transparent;margin-bottom:-2px;cursor:pointer">
           📦 冷藏宅配商品
         </button>
+        <!-- R54.4／MBV2-HF1-C3：商品補貨登記（需求清單；C4.2 起顯示名稱改為「補貨登記」） -->
+        <button id="lpm-tab-demand" onclick="lpmSwitchTab('demand')"
+          style="padding:8px 18px;font-size:13px;font-weight:700;border:none;background:none;color:var(--text-muted,#64748b);border-bottom:2px solid transparent;margin-bottom:-2px;cursor:pointer">
+          📋 補貨登記
+        </button>
       </div>
 
       <!-- 選取控制（兩個 Tab 共用）-->
@@ -407,6 +498,10 @@
       </div>
 
       <!-- ══ 今日販售管理：批量操作（Tab=today 時顯示）══ -->
+      <!-- fix18-10-hotfix30-C1-回退：依回退指令恢復為單一「販售時段」設計，移除
+           外帶／外送商品販售時間區分。商品只保留一組 line_sell_start/line_sell_end，
+           同時適用外帶與外送；外帶／外送各自能否下單仍由店鋪通路開放狀態判斷
+           （見 routes/line-orders.js getEffectiveProductSaleWindow()）。 -->
       <div id="lpm-today-controls">
         <!-- 輸入區 + 套用設定主按鈕 -->
         <div style="display:flex;gap:10px;align-items:flex-end;margin-bottom:10px;flex-wrap:wrap">
@@ -427,19 +522,23 @@
                 style="width:80px;padding:6px 8px;border:1px solid var(--border,#334155);border-radius:6px;font-size:13px;background:var(--bg-base,#0f172a);color:var(--text-primary,#f1f5f9)">
             </div>
             <div>
-              <div style="font-size:10px;color:var(--text-muted,#64748b);margin-bottom:3px">販售時段</div>
+              <div style="font-size:10px;color:var(--text-muted,#64748b);margin-bottom:3px" title="商品共同販售時段：同時適用外帶與外送，留空代表不限販售時間；實際能否下單仍依店家該通路營業時間判斷">販售時段</div>
               <div style="display:flex;gap:4px;align-items:center">
-                <input type="time" id="lpm-today-start"
-                  style="width:100px;padding:6px 8px;border:1px solid var(--border,#334155);border-radius:6px;font-size:13px;background:var(--bg-base,#0f172a);color:var(--text-primary,#f1f5f9)">
+                <input type="time" id="lpm-today-sell-start" title="開始時間" lang="en-GB"
+                  style="width:110px;min-width:100px;padding:6px 8px;border:1px solid var(--border,#334155);border-radius:6px;font-size:13px;background:var(--bg-base,#0f172a);color:var(--text-primary,#f1f5f9);box-sizing:border-box;overflow:visible;flex-shrink:0">
                 <span style="font-size:11px;color:var(--text-muted,#64748b)">~</span>
-                <input type="time" id="lpm-today-end"
-                  style="width:100px;padding:6px 8px;border:1px solid var(--border,#334155);border-radius:6px;font-size:13px;background:var(--bg-base,#0f172a);color:var(--text-primary,#f1f5f9)">
+                <input type="time" id="lpm-today-sell-end" title="結束時間" lang="en-GB"
+                  style="width:110px;min-width:100px;padding:6px 8px;border:1px solid var(--border,#334155);border-radius:6px;font-size:13px;background:var(--bg-base,#0f172a);color:var(--text-primary,#f1f5f9);box-sizing:border-box;overflow:visible;flex-shrink:0">
               </div>
             </div>
+            <button class="btn-secondary" onclick="lpmResetSaleWindow()" title="清除商品共同販售開始／結束時間，恢復為不限販售時段" style="font-size:12px;padding:6px 10px;white-space:nowrap;color:#ff6d00;border-color:#ff6d00;align-self:flex-end">取消設定（重置）</button>
           </div>
           <button onclick="lpmApplyAll()" style="padding:10px 20px;background:#06C755;color:#fff;border:none;border-radius:8px;font-size:14px;font-weight:700;cursor:pointer;white-space:nowrap;box-shadow:0 2px 8px rgba(6,199,85,.35);flex-shrink:0">
             💾 套用今日設定
           </button>
+        </div>
+        <div style="font-size:11px;color:var(--text-muted,#64748b);margin-top:-4px;margin-bottom:6px">
+          💡 按下「💾 套用今日設定」會將今日開放份數、快售完／供應充足門檻與販售時段一次套用到所有已勾選商品。
         </div>
         <!-- 單項操作 -->
         <div style="display:flex;gap:6px;flex-wrap:wrap;padding-top:10px;border-top:1px solid var(--border,#334155)">
@@ -494,6 +593,57 @@
       </div>
 
       <!-- ══ 冷藏宅配商品：批量操作（Tab=shipping 時顯示）══ -->
+      <!-- R54.4／MBV2-HF1-C3：補貨登記設定（Tab=demand 時顯示） -->
+      <div id="lpm-demand-controls" style="display:none">
+        <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;font-size:13px">
+          <label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="pd-set-enabled"> 在 LINE 點餐頁顯示「補貨登記」入口</label>
+          <label style="display:flex;gap:6px;align-items:center">登記有效天數 <input type="number" id="pd-set-ttl" min="1" max="180" style="width:70px" class="form-input"></label>
+          <button class="btn-primary" onclick="saveDemandSettings()" style="font-size:12px;padding:5px 12px">儲存設定</button>
+          <span id="pd-notify-state" style="font-size:12px;color:var(--text-muted,#64748b)"></span>
+        </div>
+        <!-- R54.4／MBV2-HF1-C4：LINE 補貨通知能力與發送開關（預設關閉） -->
+        <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;font-size:12px;margin-top:6px">
+          <label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="pd-set-notify" onchange="saveRestockSendEnabled(this.checked)"> 啟用 LINE 補貨通知發送</label>
+          <span id="pd-restock-cap" style="color:var(--text-muted,#64748b)"></span>
+        </div>
+        <!-- R54.4／MBV2-HF1-C4.5：消費者訂閱方式（與發送總開關分開；按「儲存設定」生效，不修改既有同意紀錄） -->
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:12px;margin-top:6px">
+          <label style="display:flex;gap:6px;align-items:center">消費者訂閱方式
+            <select id="pd-set-subscribe-mode" class="form-input" style="width:auto;font-size:12px">
+              <option value="opt_in">消費者自行勾選（預設）</option>
+              <option value="register_subscribe">登記即訂閱</option>
+            </select></label>
+          <span id="pd-subscribe-mode-help" style="color:var(--text-muted,#64748b)">自行勾選：通知方框預設不勾，顧客勾選後送出才授權。登記即訂閱：顧客按「登記並通知我」即訂閱一次，可隨時取消。兩種方式都只在發送開關開啟且設定完整時向顧客顯示通知承諾；切換不會改變既有顧客的同意狀態。</span>
+        </div>
+        <!-- R54.4／MBV2-HF1-C6：恢復販售自動補貨通知（全店預設關閉；商品預設不參與；手動「預覽 → 確認發送」不受影響） -->
+        <div id="pd-auto-box" style="margin-top:8px;padding:8px 10px;border:1px dashed var(--border,#334155);border-radius:8px;font-size:12px">
+          <label style="display:flex;gap:6px;align-items:center;font-weight:700"><input type="checkbox" id="pd-set-auto" onchange="rnAutoToggle(this.checked, this)"> 恢復販售時自動發送補貨通知</label>
+          <div id="pd-auto-state" role="status" aria-live="polite" style="color:var(--text-muted,#64748b);margin-top:4px">載入中…</div>
+          <!-- R54.4／MBV2-HF1-C6.1 列表操作優化：參與商品改在下方商品列表直接勾選 -->
+          <div id="pd-auto-hint" style="color:var(--text-muted,#64748b);margin-top:4px;line-height:1.6">請在下方商品列表的「恢復販售通知」欄勾選參與商品（不必開啟明細）。勾選只儲存參與設定，不會立即發送。之後店家恢復販售或增加可售額度、使商品變為可訂購時，才依原有資格與通知規則發送。「收集登記」與「恢復販售通知」分別儲存，勾選其中一個不會改變另一個。</div>
+          <details style="margin-top:4px"><summary style="cursor:pointer">適用商品、取餐方式與供應日期規則</summary><div id="pd-auto-rules" style="color:var(--text-muted,#64748b);line-height:1.6;margin-top:4px"></div></details>
+          <details style="margin-top:4px" ontoggle="if(this.open)rnAutoEvents()"><summary style="cursor:pointer">自動通知紀錄（觸發、排除與未發送原因）</summary>
+            <div style="margin-top:4px"><button class="btn-secondary" style="font-size:11px;padding:2px 8px" onclick="rnAutoEvents()">重新整理紀錄</button></div>
+            <div id="pd-auto-events" style="margin-top:4px"></div></details>
+        </div>
+        <!-- R54.4／MBV2-HF1-C6：需求資料 CSV 匯出（商家營運用；非搬家備份） -->
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:12px;margin-top:6px">
+          <span>匯出需求資料：</span>
+          <select id="pd-export-status" class="form-input" style="width:auto;font-size:12px"><option value="">全部狀態</option><option value="active">有效</option><option value="expired">已過期</option><option value="cancelled">已取消</option></select>
+          <input type="date" id="pd-export-from" class="form-input" style="width:auto;font-size:12px" title="登記日期起（台北）">
+          <input type="date" id="pd-export-to" class="form-input" style="width:auto;font-size:12px" title="登記日期迄（台北）">
+          <button class="btn-secondary" style="font-size:12px;padding:3px 10px" onclick="pdExportCsv('summary')">⬇️ 統計 CSV</button>
+          <button class="btn-secondary" style="font-size:12px;padding:3px 10px" onclick="pdExportCsv('details')">⬇️ 明細 CSV</button>
+        </div>
+        <div style="font-size:11px;color:var(--text-muted,#64748b);margin-top:6px">顧客留下想買的份數供店家安排備貨。補貨登記不建立訂單、不收款、不扣今日／預購份數、不保留庫存。統計已排除取消與過期登記。</div>
+        <!-- R54.4／MBV2-HF1-C4.2：自動更新狀態（停留在本分頁且畫面可見時每 10 秒讀取一次） -->
+        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:12px;margin-top:6px">
+          <button class="btn-secondary" id="pd-refresh-btn" onclick="pdAutoRefreshNow('manual')" style="font-size:12px;padding:3px 10px">🔄 重新整理</button>
+          <span id="pd-last-updated" style="color:var(--text-muted,#64748b)">最後更新：—</span>
+          <span id="pd-refresh-warning" role="status" style="display:none;color:#f59e0b"></span>
+        </div>
+      </div>
+
       <div id="lpm-shipping-controls" style="display:none">
         <div style="display:flex;gap:10px;align-items:flex-end;margin-bottom:10px;flex-wrap:wrap">
           <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;flex:1">
@@ -547,8 +697,8 @@
             <th style="padding:10px 8px;text-align:center;width:70px">剩餘</th>
             <th style="padding:10px 8px;text-align:center;width:72px">快售完</th>
             <th style="padding:10px 8px;text-align:center;width:72px">充足門檻</th>
-            <th style="padding:10px 8px;text-align:center;width:90px">販售開始</th>
-            <th style="padding:10px 8px;text-align:center;width:90px">販售結束</th>
+            <th style="padding:10px 8px;text-align:center;width:80px" title="商品販售開始時間（留空＝不限販售時間，同時適用外帶／外送，實際能否下單仍依店家該通路營業時間判斷）">販售開始</th>
+            <th style="padding:10px 8px;text-align:center;width:80px" title="商品販售結束時間（到時間後不論外帶或外送皆顯示今日完售，其他商品不受影響）">販售結束</th>
             <th style="padding:10px 8px;text-align:center;width:90px">目前狀態</th>
             <th style="padding:10px 8px;text-align:center;width:130px">操作</th>
           </tr>
@@ -574,13 +724,36 @@
             <th style="padding:10px 8px;text-align:center;width:70px">排序</th>
             <th style="padding:10px 8px;text-align:center;width:72px">是否加購</th>
             <th style="padding:10px 8px;text-align:center;width:90px">共用LINE份數</th>
+            <th style="padding:10px 8px;text-align:center;width:96px" title="商品／LINE 點餐販售狀態（暫停販售、長期下架、今日完售），來源為商品設定；不改變宅配啟用開關">商品／LINE販售</th>
             <th style="padding:10px 8px;text-align:center;width:120px">操作</th>
           </tr>
         </thead>
         <tbody id="lpm-shipping-tbody">
-          <tr><td colspan="11" style="text-align:center;padding:40px;color:var(--text-muted,#64748b)">載入中…</td></tr>
+          <tr><td colspan="12" style="text-align:center;padding:40px;color:var(--text-muted,#64748b)">載入中…</td></tr>
         </tbody>
       </table>
+    </div>
+
+    <!-- 📋 商品補貨登記（Tab=demand 時顯示，R54.4／MBV2-HF1-C3）-->
+    <div id="lpm-demand-wrap" style="display:none;overflow-x:auto;border:1px solid var(--border,#334155);border-radius:10px">
+      <table id="lpm-demand-table" style="width:100%;border-collapse:collapse;font-size:13px;min-width:940px">
+        <thead>
+          <tr style="background:var(--bg-card,#1e293b);border-bottom:1px solid var(--border,#334155)">
+            <th style="padding:10px 12px;text-align:left;min-width:160px">商品名稱</th>
+            <th style="padding:10px 8px;text-align:center;width:110px">商品狀態</th>
+            <th style="padding:10px 8px;text-align:center;width:110px">有效登記人數</th>
+            <th style="padding:10px 8px;text-align:center;width:110px">期望總份數</th>
+            <th style="padding:10px 8px;text-align:center;width:110px">收集登記</th>
+            <!-- R54.4／MBV2-HF1-C6.1 列表操作優化：商品參與「恢復販售自動通知」（與收集登記分開儲存） -->
+            <th style="padding:10px 8px;text-align:center;width:170px" title="勾選只儲存參與設定，不會立即發送">恢復販售通知</th>
+            <th style="padding:10px 8px;text-align:center;width:100px;white-space:nowrap">明細</th>
+          </tr>
+        </thead>
+        <tbody id="lpm-demand-tbody">
+          <tr><td colspan="7" style="text-align:center;padding:40px;color:var(--text-muted,#64748b)">載入中…</td></tr>
+        </tbody>
+      </table>
+      <div id="lpm-demand-detail" style="display:none;padding:12px 14px;border-top:1px solid var(--border,#334155)"></div>
     </div>
   </div>
 </div>
@@ -712,6 +885,495 @@
   </div>
 </div>
 
+<!-- 🚐 快閃取餐管理頁 (H1.4.12 Phase 3C) -->
+<div id="page-popup_pickup" class="page">
+  <div class="page-inner" style="max-width:100%;padding:16px 20px">
+    <h1 class="page-title">🚐 快閃取餐管理</h1>
+
+    <div id="ppa-disabled-banner" style="display:none;background:#3a2e0a;border:1px solid #7a5b00;border-radius:8px;padding:12px 16px;margin-bottom:16px;color:#ffd76a">
+      <strong>⚠️ 快閃取餐功能目前已關閉</strong>
+      <div style="margin-top:4px;font-size:13px">關閉後所有快閃公開入口及結帳將不可使用，既有資料不會刪除。您仍可在此管理活動、地點與場次資料。</div>
+      <button class="btn-primary" style="margin-top:8px" onclick="ppaGoToSettingsToggle()">前往開啟</button>
+    </div>
+
+    <div id="ppa-load-error" style="display:none;background:#3a0a0a;border:1px solid #7a1a1a;border-radius:8px;padding:12px 16px;margin-bottom:16px;color:#ff9a9a">
+      <span id="ppa-load-error-msg"></span>
+      <button class="btn-secondary" style="margin-left:12px" onclick="ppaRetryLoad()">重試</button>
+    </div>
+
+    <div style="margin-bottom:16px;border-bottom:1px solid var(--border,#334155)">
+      <button class="order-tab-btn active" id="ppa-tabbtn-campaigns" onclick="ppaSwitchTab('campaigns')">🎪 活動</button>
+      <button class="order-tab-btn" id="ppa-tabbtn-locations" onclick="ppaSwitchTab('locations')">📍 取貨地點</button>
+      <button class="order-tab-btn" id="ppa-tabbtn-sessions" onclick="ppaSwitchTab('sessions')">🗓️ 場次</button>
+      <button class="order-tab-btn" id="ppa-tabbtn-sales" onclick="ppaSwitchTab('sales')">📦 商品販售管理</button>
+      <button class="order-tab-btn" id="ppa-tabbtn-payments" onclick="ppaSwitchTab('payments')">💳 付款方式管理</button>
+      <button class="order-tab-btn" id="ppa-tabbtn-links" onclick="ppaSwitchTab('links')">🔗 公開連結／測試</button>
+    </div>
+
+    <!-- ── 活動 ── -->
+    <div id="ppa-panel-campaigns" class="ppa-panel">
+      <div style="display:flex;justify-content:flex-end;margin-bottom:12px">
+        <button class="btn-primary" id="ppa-btn-new-campaign" onclick="ppaOpenCampaignForm(null)">＋ 新增活動</button>
+      </div>
+      <table class="data-table">
+        <thead><tr><th>活動名稱</th><th>狀態</th><th>公開代碼</th><th>場次數</th><th>建立／更新時間</th><th>操作</th></tr></thead>
+        <tbody id="ppa-campaigns-tbody"><tr><td colspan="6" style="text-align:center;padding:40px;color:var(--text-muted,#64748b)">載入中…</td></tr></tbody>
+      </table>
+    </div>
+
+    <!-- ── 取貨地點 ── -->
+    <div id="ppa-panel-locations" class="ppa-panel" style="display:none">
+      <div style="display:flex;justify-content:flex-end;margin-bottom:12px">
+        <button class="btn-primary" id="ppa-btn-new-location" onclick="ppaOpenLocationForm(null)">＋ 新增地點</button>
+      </div>
+      <table class="data-table">
+        <thead><tr><th>地點名稱</th><th>地址</th><th>縣市／行政區</th><th>使用中場次</th><th>狀態</th><th>操作</th></tr></thead>
+        <tbody id="ppa-locations-tbody"><tr><td colspan="6" style="text-align:center;padding:40px;color:var(--text-muted,#64748b)">載入中…</td></tr></tbody>
+      </table>
+    </div>
+
+    <!-- ── 場次 ── -->
+    <div id="ppa-panel-sessions" class="ppa-panel" style="display:none">
+      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px">
+        <select id="ppa-session-filter-campaign" onchange="ppaLoadSessions()" style="max-width:100%;min-width:0;padding:6px 8px;border-radius:6px;background:var(--bg-base,#0f172a);color:var(--text-primary,#f1f5f9);border:1px solid var(--border,#334155)">
+          <option value="">全部活動</option>
+        </select>
+        <select id="ppa-session-filter-status" onchange="ppaLoadSessions()" style="padding:6px 8px;border-radius:6px;background:var(--bg-base,#0f172a);color:var(--text-primary,#f1f5f9);border:1px solid var(--border,#334155)">
+          <option value="">全部狀態</option>
+          <option value="draft">草稿</option>
+          <option value="published">已發布</option>
+          <option value="paused">已暫停</option>
+          <option value="cancelled">已取消</option>
+          <option value="archived">已封存</option>
+        </select>
+        <input type="date" id="ppa-session-filter-from" onchange="ppaLoadSessions()" style="padding:6px 8px;border-radius:6px;background:var(--bg-base,#0f172a);color:var(--text-primary,#f1f5f9);border:1px solid var(--border,#334155)">
+        <input type="date" id="ppa-session-filter-to" onchange="ppaLoadSessions()" style="padding:6px 8px;border-radius:6px;background:var(--bg-base,#0f172a);color:var(--text-primary,#f1f5f9);border:1px solid var(--border,#334155)">
+        <div style="flex:1"></div>
+        <button class="btn-secondary" onclick="ppaOpenBatchSessionForm()">📆 批次建立場次</button>
+        <button class="btn-primary" onclick="ppaOpenSessionForm(null)">＋ 新增場次</button>
+      </div>
+      <table class="data-table">
+        <thead><tr>
+          <th>場次名稱</th><th>活動</th><th>日期／時段</th><th>下單開放／截止</th><th>地點</th>
+          <th>狀態</th><th>訂單／上限</th><th>公開代碼</th><th>商品範圍</th><th>操作</th>
+        </tr></thead>
+        <tbody id="ppa-sessions-tbody"><tr><td colspan="10" style="text-align:center;padding:40px;color:var(--text-muted,#64748b)">載入中…</td></tr></tbody>
+      </table>
+    </div>
+
+    <!-- ── 📦 商品販售管理（R53：以快閃場次為單位；與一般 LINE 今日販售管理資料完全分開） ── -->
+    <div id="ppa-panel-sales" class="ppa-panel" style="display:none">
+      <div style="font-size:13px;color:var(--text-secondary,#94a3b8);margin-bottom:12px">
+        每個快閃場次獨立設定商品是否販售、限量數量與每筆限購；不會影響一般 LINE 今日販售數量。剩餘數量 = 總販售數量 − 已保留 − 已成立。
+      </div>
+      <div class="ppa-sales-toolbar" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px">
+        <label style="font-size:13px">活動
+          <select id="ppa-sales-campaign" onchange="ppaSalesOnCampaignChange()" style="max-width:100%;min-width:0;margin-left:4px;padding:6px 8px;border-radius:6px;background:var(--bg-base,#0f172a);color:var(--text-primary,#f1f5f9);border:1px solid var(--border,#334155)"></select>
+        </label>
+        <label style="font-size:13px">場次
+          <select id="ppa-sales-session" onchange="ppaSalesLoad()" style="max-width:100%;min-width:0;margin-left:4px;padding:6px 8px;border-radius:6px;background:var(--bg-base,#0f172a);color:var(--text-primary,#f1f5f9);border:1px solid var(--border,#334155)"></select>
+        </label>
+        <span id="ppa-sales-session-hint" style="font-size:12px;color:var(--text-muted,#64748b)"></span>
+      </div>
+      <section id="ppa-sales-batchbar" class="ppa-bb" aria-labelledby="ppa-bb-title">
+        <div class="ppa-bb-head">
+          <h4 class="ppa-bb-title" id="ppa-bb-title">批次操作</h4>
+          <span id="ppa-sales-selected-count" class="ppa-bb-count">已選 0 項</span>
+          <span id="ppa-bb-hint" class="ppa-bb-hint" role="status" aria-live="polite">請先勾選要批次設定的商品</span>
+        </div>
+        <div class="ppa-bb-grid">
+          <div class="ppa-bb-card ppa-bb-card-status" id="ppa-bb-card-status" role="group" aria-labelledby="ppa-bb-status-title">
+            <div class="ppa-bb-card-title" id="ppa-bb-status-title">販售狀態</div>
+            <div id="ppa-sales-status-switch" class="ppa-bsw" data-state="neutral" role="radiogroup" aria-labelledby="ppa-bb-status-title" aria-describedby="ppa-bsw-help" aria-disabled="true" aria-busy="false">
+              <button type="button" class="ppa-bsw-opt ppa-bsw-opt-enable" id="ppa-sales-batch-enable" role="radio" aria-checked="false" data-dir="enable" tabindex="0" disabled><span class="ppa-bsw-ico" aria-hidden="true">✓</span> <span class="ppa-bsw-txt">販售</span></button>
+              <button type="button" class="ppa-bsw-opt ppa-bsw-opt-disable" id="ppa-sales-batch-disable" role="radio" aria-checked="false" data-dir="disable" tabindex="-1" disabled><span class="ppa-bsw-ico" aria-hidden="true">✕</span> <span class="ppa-bsw-txt">停售</span></button>
+            </div>
+            <div id="ppa-bsw-help" class="ppa-bb-help">按「✓ 販售」讓勾選商品在此場次販售，按「✕ 停售」讓它們在此場次停售；按下後會先確認</div>
+            <div id="ppa-bsw-live" class="ppa-sr-only" role="status" aria-live="polite"></div>
+          </div>
+          <div class="ppa-bb-combo" id="ppa-bb-combo" role="group" aria-labelledby="ppa-bb-combo-title">
+            <div class="ppa-sr-only" id="ppa-bb-combo-title">總販售數量與每筆限購</div>
+            <div class="ppa-bb-combo-cards">
+              <div class="ppa-bb-card" role="group" aria-labelledby="ppa-bb-total-title">
+                <div class="ppa-bb-card-title" id="ppa-bb-total-title">總販售數量</div>
+                <div class="ppa-bb-row">
+                  <label class="ppa-bb-field" for="ppa-sales-batch-total"><span class="ppa-bb-field-label">數量</span><input type="number" id="ppa-sales-batch-total" class="ppa-bb-input" min="0" step="1" inputmode="numeric" placeholder="例：50" aria-describedby="ppa-bb-total-unit ppa-bb-total-hint"></label>
+                  <span class="ppa-bb-unit" id="ppa-bb-total-unit">份</span>
+                  <button type="button" class="btn-secondary ppa-bb-btn" id="ppa-sales-batch-total-btn" onclick="ppaSalesBatch('total')" aria-describedby="ppa-bb-total-hint" disabled>批次設定數量</button>
+                </div>
+                <div id="ppa-bb-total-hint" class="ppa-bb-help">請先勾選商品</div>
+              </div>
+              <div class="ppa-bb-card" role="group" aria-labelledby="ppa-bb-limit-title">
+                <div class="ppa-bb-card-title" id="ppa-bb-limit-title">每筆限購</div>
+                <div class="ppa-bb-row">
+                  <label class="ppa-bb-field" for="ppa-sales-batch-limit"><span class="ppa-bb-field-label">限購</span><input type="number" id="ppa-sales-batch-limit" class="ppa-bb-input" min="0" step="1" inputmode="numeric" placeholder="0＝不限" aria-describedby="ppa-bb-limit-unit ppa-bb-limit-hint"></label>
+                  <span class="ppa-bb-unit" id="ppa-bb-limit-unit">份／筆</span>
+                  <button type="button" class="btn-secondary ppa-bb-btn" id="ppa-sales-batch-limit-btn" onclick="ppaSalesBatch('limit')" aria-describedby="ppa-bb-limit-hint" disabled>批次設定限購</button>
+                </div>
+                <div id="ppa-bb-limit-hint" class="ppa-bb-help">請先勾選商品</div>
+              </div>
+            </div>
+            <div class="ppa-bb-combo-foot">
+              <div class="ppa-bb-combo-text">
+                <div class="ppa-bb-combo-desc" id="ppa-bb-combo-desc"><span aria-hidden="true">↑ </span>一次套用總販售數量與每筆限購</div>
+                <div class="ppa-bb-help" id="ppa-bb-combo-hint">請先勾選商品</div>
+              </div>
+              <button type="button" class="ppa-bb-combo-btn" id="ppa-sales-batch-both-btn" onclick="ppaSalesBatch('both')" aria-describedby="ppa-bb-combo-desc ppa-bb-combo-hint" disabled>確認設定</button>
+            </div>
+          </div>
+        </div>
+        <div class="ppa-bb-other" role="group" aria-labelledby="ppa-bb-other-title">
+          <div class="ppa-bb-other-text">
+            <div class="ppa-bb-card-title" id="ppa-bb-other-title">其他場次</div>
+            <div class="ppa-bb-help" id="ppa-bb-other-help">把勾選商品「目前在本場次的設定」複製到其他場次，會先預覽並確認。上方的販售狀態、總販售數量與每筆限購只會修改本場次。</div>
+          </div>
+          <button type="button" class="btn-primary ppa-bb-apply" id="ppa-sales-apply-open" onclick="ppaSalesOpenApply()" aria-describedby="ppa-bb-other-help">套用到其他場次…</button>
+        </div>
+      </section>
+      <div id="ppa-sales-msg" role="status" aria-live="polite" style="font-size:13px;margin-bottom:8px"></div>
+      <div class="ppa-sales-table-wrap" style="overflow-x:auto;-webkit-overflow-scrolling:touch">
+        <table class="data-table ppa-sales-table">
+          <thead><tr>
+            <th><input type="checkbox" id="ppa-sales-check-all" aria-label="全選商品" onchange="ppaSalesToggleAll(this.checked)"></th>
+            <th>商品</th><th>售價</th><th>此場次販售</th><th>庫存模式</th><th>總販售數量</th><th>已保留</th><th>已成立／已售</th><th>剩餘</th><th>每筆限購</th><th>狀態</th><th>操作</th><th>最後更新</th>
+          </tr></thead>
+          <tbody id="ppa-sales-tbody"><tr><td colspan="13" style="text-align:center;padding:40px;color:var(--text-muted,#64748b)">請先選擇活動與場次</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- ── 💳 快閃付款方式管理（R50：快閃獨立通路；不影響一般 LINE 外帶／外送／冷藏宅配／POS） ── -->
+    <div id="ppa-panel-payments" class="ppa-panel" style="display:none">
+      <h3 style="font-size:16px;margin:0 0 6px">💳 快閃付款方式管理</h3>
+      <div style="font-size:13px;color:var(--text-secondary,#94a3b8);margin-bottom:12px">
+        這裡只設定「快閃取餐」的付款方式，與一般 LINE 外帶／外送／冷藏宅配／POS 付款設定完全分開。LINE Pay 等金流帳號沿用「金流設定」既有設定，這裡不保存任何金鑰。
+      </div>
+      <div id="ppa-pay-status" role="status" aria-live="polite" style="font-size:13px;margin-bottom:12px;padding:10px 12px;border-radius:8px;border:1px solid var(--border,#334155)">載入中…</div>
+      <!-- R51：金流連線診斷（唯讀；只顯示「是否已設定」與網址網域，不顯示任何金鑰／秘密） -->
+      <div id="ppa-pay-diag" style="font-size:13px;margin-bottom:12px;padding:10px 12px;border-radius:8px;border:1px solid var(--border,#334155)">
+        <div style="font-weight:700;margin-bottom:6px">🔌 金流連線診斷（沿用「系統設定 → 金流 API」，此處不保存金鑰）</div>
+        <div id="ppa-pay-diag-body">載入中…</div>
+      </div>
+      <table class="data-table">
+        <thead><tr><th>付款方式</th><th>啟用</th><th>可用性</th><th>顧客看到的說明</th></tr></thead>
+        <tbody id="ppa-pay-methods-tbody"><tr><td colspan="4" style="text-align:center;padding:24px;color:var(--text-muted,#64748b)">載入中…</td></tr></tbody>
+      </table>
+      <fieldset style="margin-top:16px;border:1px solid var(--border,#334155);border-radius:8px;padding:12px 14px">
+        <legend style="padding:0 6px;font-size:14px">付款規則</legend>
+        <label style="display:block;margin:6px 0"><input type="checkbox" id="ppa-pay-customer-choice"> 顧客可自行選擇付款方式</label>
+        <label style="display:block;margin:6px 0"><input type="checkbox" id="ppa-pay-online-only"> 僅限線上付款</label>
+        <label style="display:block;margin:6px 0">預設付款方式
+          <select id="ppa-pay-default" style="margin-left:8px;padding:6px 8px;border-radius:6px;background:var(--bg-base,#0f172a);color:var(--text-primary,#f1f5f9);border:1px solid var(--border,#334155)"></select>
+        </label>
+        <label style="display:block;margin:6px 0">線上付款逾時（分鐘）
+          <input type="number" id="ppa-pay-timeout" min="5" max="60" step="1" style="width:90px;margin-left:8px;padding:6px 8px;border-radius:6px;background:var(--bg-base,#0f172a);color:var(--text-primary,#f1f5f9);border:1px solid var(--border,#334155)">
+        </label>
+        <label style="display:block;margin:6px 0"><input type="checkbox" id="ppa-pay-fallback"> 線上付款失敗時允許顧客改用現金</label>
+        <label style="display:block;margin:6px 0"><input type="checkbox" id="ppa-pay-expire-release"> 付款逾時自動取消訂單並釋放名額</label>
+      </fieldset>
+      <div style="display:flex;gap:8px;align-items:center;margin-top:12px">
+        <button class="btn-primary" id="ppa-pay-save-btn" onclick="ppaSavePayments()">儲存快閃付款設定</button>
+        <span id="ppa-pay-msg" role="status" aria-live="polite" style="font-size:13px"></span>
+      </div>
+      <h4 style="font-size:14px;margin:20px 0 8px">活動付款設定</h4>
+      <div style="font-size:12px;color:var(--text-secondary,#94a3b8);margin-bottom:8px">每個活動可「沿用快閃預設」或在活動編輯視窗中「自訂付款方式」。</div>
+      <table class="data-table">
+        <thead><tr><th>活動</th><th>狀態</th><th>付款設定</th><th>實際可用付款方式</th></tr></thead>
+        <tbody id="ppa-pay-campaigns-tbody"><tr><td colspan="4" style="text-align:center;padding:24px;color:var(--text-muted,#64748b)">載入中…</td></tr></tbody>
+      </table>
+    </div>
+
+    <!-- ── 公開連結／測試 ── -->
+    <div id="ppa-panel-links" class="ppa-panel" style="display:none">
+      <div style="font-size:13px;color:var(--text-secondary,#94a3b8);margin-bottom:12px">
+        只有「已發布」的場次／活動可以分享；草稿／暫停／取消的場次會顯示不可分享原因。
+      </div>
+      <div id="ppa-links-list"><div style="text-align:center;padding:40px;color:var(--text-muted,#64748b)">載入中…</div></div>
+    </div>
+  </div>
+</div>
+
+<!-- R53 📦 商品販售管理：套用到其他場次（確認） -->
+<div class="modal-overlay" id="ppa-modal-sales-apply" style="display:none" onclick="if(event.target===this)ppaSalesCloseApply()">
+  <div class="modal" style="max-width:560px">
+    <div class="modal-header"><h3>📦 套用販售設定到其他場次</h3><button class="modal-close" onclick="ppaSalesCloseApply()">✕</button></div>
+    <div class="modal-body">
+      <div id="ppa-sales-apply-summary" style="font-size:13px;margin-bottom:8px"></div>
+      <fieldset style="border:1px solid var(--border,#334155);border-radius:8px;padding:8px 12px;margin-bottom:8px">
+        <legend style="font-size:13px;padding:0 4px">套用欄位</legend>
+        <label style="margin-right:10px"><input type="checkbox" class="ppa-sales-apply-field" value="sale_enabled" checked onchange="ppaSalesApplyPreview()"> 是否販售</label>
+        <label style="margin-right:10px"><input type="checkbox" class="ppa-sales-apply-field" value="stock_total" checked onchange="ppaSalesApplyPreview()"> 庫存模式與數量</label>
+        <label style="margin-right:10px"><input type="checkbox" class="ppa-sales-apply-field" value="per_order_limit" checked onchange="ppaSalesApplyPreview()"> 每筆限購</label>
+      </fieldset>
+      <label style="display:block;font-size:13px;margin-bottom:6px"><input type="checkbox" id="ppa-sales-apply-include-open" onchange="ppaSalesApplyPreview()"> 也套用到「下單中」場次（預設只套用尚未開放下單的場次；已截止／已結束／已取消一律不覆寫）</label>
+      <div id="ppa-sales-apply-targets" style="max-height:260px;overflow:auto;border:1px solid var(--border,#334155);border-radius:8px;padding:8px"></div>
+      <div id="ppa-sales-apply-preview" role="status" aria-live="polite" style="font-size:13px;margin-top:8px"></div>
+      <div id="ppa-sales-apply-result" role="status" aria-live="polite" style="display:none;font-size:13px;margin-top:8px;padding:8px 10px;border:1px solid #64748b;border-radius:8px"></div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn-secondary" onclick="ppaSalesCloseApply()">取消</button>
+      <button class="btn-primary" id="ppa-sales-apply-btn" onclick="ppaSalesConfirmApply()">確認套用</button>
+    </div>
+  </div>
+</div>
+
+<!-- 🚐 快閃取餐：活動 新增/編輯 Modal -->
+<div class="modal-overlay" id="ppa-modal-campaign" style="display:none" onclick="if(event.target===this)ppaCloseCampaignForm()">
+  <div class="modal" style="max-width:480px">
+    <div class="modal-header">
+      <h3 id="ppa-campaign-modal-title">🎪 新增活動</h3>
+      <button class="modal-close" onclick="ppaCloseCampaignForm()">✕</button>
+    </div>
+    <div class="modal-body">
+      <input type="hidden" id="ppa-campaign-id">
+      <label style="display:block;margin-bottom:12px">
+        <span style="font-size:13px;color:var(--text-secondary,#94a3b8)">活動名稱 *</span>
+        <input type="text" id="ppa-campaign-name" maxlength="200" style="display:block;width:100%;margin-top:6px;padding:8px;border:1px solid var(--border,#334155);border-radius:6px;background:var(--bg-base,#0f172a);color:var(--text-primary,#f1f5f9)">
+        <span class="ppa-field-error" id="ppa-campaign-name-err" style="display:none;color:#ff9a9a;font-size:12px"></span>
+      </label>
+      <label style="display:block;margin-bottom:12px">
+        <span style="font-size:13px;color:var(--text-secondary,#94a3b8)">說明</span>
+        <textarea id="ppa-campaign-desc" maxlength="2000" rows="3" style="display:block;width:100%;margin-top:6px;padding:8px;border:1px solid var(--border,#334155);border-radius:6px;background:var(--bg-base,#0f172a);color:var(--text-primary,#f1f5f9)"></textarea>
+      </label>
+      <label style="display:block;margin-bottom:12px">
+        <span style="font-size:13px;color:var(--text-secondary,#94a3b8)">狀態</span>
+        <select id="ppa-campaign-status" style="display:block;width:100%;margin-top:6px;padding:8px;border:1px solid var(--border,#334155);border-radius:6px;background:var(--bg-base,#0f172a);color:var(--text-primary,#f1f5f9)">
+          <option value="draft">草稿</option>
+          <option value="published">發布</option>
+          <option value="paused">暫停</option>
+        </select>
+        <div id="ppa-campaign-draft-hint" style="display:none;margin-top:6px;font-size:12px;color:#ffd76a">草稿活動不會出現在顧客公開頁</div>
+      </label>
+      <fieldset id="ppa-campaign-payfs" style="margin-bottom:12px;border:1px solid var(--border,#334155);border-radius:6px;padding:8px 12px">
+        <legend style="padding:0 6px;font-size:13px;color:var(--text-secondary,#94a3b8)">付款設定</legend>
+        <label style="display:block;margin:4px 0"><input type="radio" name="ppa-campaign-paymode" id="ppa-campaign-paymode-inherit" value="inherit" checked> 沿用快閃預設</label>
+        <label style="display:block;margin:4px 0"><input type="radio" name="ppa-campaign-paymode" id="ppa-campaign-paymode-custom" value="custom"> 自訂付款方式</label>
+        <div id="ppa-campaign-paymethods" style="display:none;margin:6px 0 0 22px"></div>
+        <div id="ppa-campaign-payhint" style="font-size:12px;color:var(--text-secondary,#94a3b8);margin-top:4px"></div>
+      </fieldset>
+    </div>
+    <div class="modal-footer" style="display:flex;gap:8px;justify-content:flex-end;padding:16px">
+      <button class="btn-secondary" onclick="ppaCloseCampaignForm()">取消</button>
+      <button class="btn-primary" id="ppa-campaign-save-btn" onclick="ppaSaveCampaign()">儲存</button>
+    </div>
+  </div>
+</div>
+
+<!-- 🚐 快閃取餐：地點 新增/編輯 Modal -->
+<div class="modal-overlay" id="ppa-modal-location" style="display:none" onclick="if(event.target===this)ppaCloseLocationForm()">
+  <div class="modal" style="max-width:640px;max-height:90vh;overflow-y:auto">
+    <div class="modal-header">
+      <h3 id="ppa-location-modal-title">📍 新增地點</h3>
+      <button class="modal-close" onclick="ppaCloseLocationForm()">✕</button>
+    </div>
+    <div class="modal-body">
+      <input type="hidden" id="ppa-location-id">
+      <label style="display:block;margin-bottom:12px">
+        <span style="font-size:13px;color:var(--text-secondary,#94a3b8)">地點名稱 *</span>
+        <input type="text" id="ppa-location-name" maxlength="200" style="display:block;width:100%;margin-top:6px;padding:8px;border:1px solid var(--border,#334155);border-radius:6px;background:var(--bg-base,#0f172a);color:var(--text-primary,#f1f5f9);box-sizing:border-box">
+      </label>
+      <!-- R51：沿用「外送費設定」同一份 Google 地圖能力（同一個 Browser Key、同一個 SDK 載入器、同一組 geocode proxy） -->
+      <div style="margin-bottom:12px">
+        <span style="font-size:13px;color:var(--text-secondary,#94a3b8)">搜尋商家、地址或地標</span>
+        <div style="display:flex;gap:6px;margin-top:6px">
+          <input type="text" id="ppa-location-search" maxlength="200" placeholder="例如：中壢火車站、桃園市中壢區中正路 100 號" style="display:block;width:100%;margin-top:6px;padding:8px;border:1px solid var(--border,#334155);border-radius:6px;background:var(--bg-base,#0f172a);color:var(--text-primary,#f1f5f9);box-sizing:border-box;margin-top:0;flex:1" onkeydown="if(event.key==='Enter'){event.preventDefault();ppaLocationSearch();}">
+          <button type="button" class="btn-secondary" style="font-size:12px;padding:6px 10px" id="ppa-location-search-btn" onclick="ppaLocationSearch()">🔍 搜尋</button>
+        </div>
+        <div id="ppa-location-search-results" style="display:none;margin-top:6px;border:1px solid var(--border,#334155);border-radius:6px;max-height:180px;overflow-y:auto"></div>
+      </div>
+      <div style="margin-bottom:12px">
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+          <button type="button" class="btn-secondary" style="font-size:12px;padding:6px 10px" id="ppa-location-map-load-btn" onclick="ppaLocationOpenMap()">🗺 開啟地圖</button>
+          <button type="button" class="btn-secondary" style="font-size:12px;padding:6px 10px" onclick="ppaLocationUseCurrent()">📡 使用目前位置</button>
+          <button type="button" class="btn-secondary" style="font-size:12px;padding:6px 10px" onclick="ppaLocationMapType('roadmap')">地圖</button>
+          <button type="button" class="btn-secondary" style="font-size:12px;padding:6px 10px" onclick="ppaLocationMapType('satellite')">衛星</button>
+        </div>
+        <div id="ppa-location-map" style="display:none;width:100%;height:260px;margin-top:8px;border-radius:8px;overflow:hidden;border:1px solid var(--border,#334155)"></div>
+        <div id="ppa-location-map-status" role="status" aria-live="polite" style="font-size:12px;margin-top:6px;color:var(--text-secondary,#94a3b8)">可直接手動輸入地址；開啟地圖後可搜尋、拖曳定位點微調位置。</div>
+      </div>
+      <label style="display:block;margin-bottom:12px">
+        <span style="font-size:13px;color:var(--text-secondary,#94a3b8)">完整地址 *</span>
+        <input type="text" id="ppa-location-address" maxlength="500" style="display:block;width:100%;margin-top:6px;padding:8px;border:1px solid var(--border,#334155);border-radius:6px;background:var(--bg-base,#0f172a);color:var(--text-primary,#f1f5f9);box-sizing:border-box">
+      </label>
+      <label style="display:block;margin-bottom:12px">
+        <span style="font-size:13px;color:var(--text-secondary,#94a3b8)">地址備註／取餐指引</span>
+        <input type="text" id="ppa-location-note" maxlength="500" style="display:block;width:100%;margin-top:6px;padding:8px;border:1px solid var(--border,#334155);border-radius:6px;background:var(--bg-base,#0f172a);color:var(--text-primary,#f1f5f9);box-sizing:border-box">
+      </label>
+      <div style="display:flex;gap:12px;flex-wrap:wrap;margin-bottom:12px">
+        <label style="flex:1;min-width:140px">
+          <span style="font-size:13px;color:var(--text-secondary,#94a3b8)">縣市</span>
+          <select id="ppa-location-city" style="display:block;width:100%;margin-top:6px;padding:8px;border:1px solid var(--border,#334155);border-radius:6px;background:var(--bg-base,#0f172a);color:var(--text-primary,#f1f5f9);box-sizing:border-box" onchange="ppaLocationCityChanged()"><option value="">（地區待補）</option></select>
+        </label>
+        <label style="flex:1;min-width:140px">
+          <span style="font-size:13px;color:var(--text-secondary,#94a3b8)">行政區</span>
+          <select id="ppa-location-district" style="display:block;width:100%;margin-top:6px;padding:8px;border:1px solid var(--border,#334155);border-radius:6px;background:var(--bg-base,#0f172a);color:var(--text-primary,#f1f5f9);box-sizing:border-box"><option value="">（地區待補）</option></select>
+        </label>
+        <label style="flex:0 0 110px">
+          <span style="font-size:13px;color:var(--text-secondary,#94a3b8)">郵遞區號</span>
+          <input type="text" id="ppa-location-postal" maxlength="6" inputmode="numeric" style="display:block;width:100%;margin-top:6px;padding:8px;border:1px solid var(--border,#334155);border-radius:6px;background:var(--bg-base,#0f172a);color:var(--text-primary,#f1f5f9);box-sizing:border-box">
+        </label>
+      </div>
+      <details id="ppa-location-advanced" style="margin-bottom:4px">
+        <summary style="cursor:pointer;font-size:13px;color:var(--text-secondary,#94a3b8)">進階資料（經緯度、Google Place ID）</summary>
+        <div style="display:flex;gap:12px;margin-top:8px">
+          <label style="flex:1">
+            <span style="font-size:13px;color:var(--text-secondary,#94a3b8)">緯度 lat</span>
+            <input type="number" step="any" id="ppa-location-lat" style="display:block;width:100%;margin-top:6px;padding:8px;border:1px solid var(--border,#334155);border-radius:6px;background:var(--bg-base,#0f172a);color:var(--text-primary,#f1f5f9);box-sizing:border-box">
+          </label>
+          <label style="flex:1">
+            <span style="font-size:13px;color:var(--text-secondary,#94a3b8)">經度 lng</span>
+            <input type="number" step="any" id="ppa-location-lng" style="display:block;width:100%;margin-top:6px;padding:8px;border:1px solid var(--border,#334155);border-radius:6px;background:var(--bg-base,#0f172a);color:var(--text-primary,#f1f5f9);box-sizing:border-box">
+          </label>
+        </div>
+        <label style="display:block;margin-top:8px">
+          <span style="font-size:13px;color:var(--text-secondary,#94a3b8)">Google Place ID</span>
+          <input type="text" id="ppa-location-place-id" maxlength="300" style="display:block;width:100%;margin-top:6px;padding:8px;border:1px solid var(--border,#334155);border-radius:6px;background:var(--bg-base,#0f172a);color:var(--text-primary,#f1f5f9);box-sizing:border-box">
+        </label>
+      </details>
+    </div>
+    <div class="modal-footer" style="display:flex;gap:8px;justify-content:flex-end;padding:16px">
+      <button class="btn-secondary" onclick="ppaCloseLocationForm()">取消</button>
+      <button class="btn-primary" id="ppa-location-save-btn" onclick="ppaSaveLocation()">儲存</button>
+    </div>
+  </div>
+</div>
+
+<!-- 🚐 快閃取餐：場次 新增/編輯 Modal -->
+<div class="modal-overlay" id="ppa-modal-session" style="display:none" onclick="if(event.target===this)ppaCloseSessionForm()">
+  <div class="modal" style="max-width:640px;max-height:88vh;overflow-y:auto">
+    <div class="modal-header">
+      <h3 id="ppa-session-modal-title">🗓️ 新增場次</h3>
+      <button class="modal-close" onclick="ppaCloseSessionForm()">✕</button>
+    </div>
+    <div class="modal-body">
+      <input type="hidden" id="ppa-session-id">
+      <input type="hidden" id="ppa-session-revision">
+      <div id="ppa-session-conflict-banner" style="display:none;background:#3a2e0a;border:1px solid #7a5b00;border-radius:8px;padding:10px;margin-bottom:12px;color:#ffd76a;font-size:13px"></div>
+      <label style="display:block;margin-bottom:10px">
+        <span style="font-size:13px;color:var(--text-secondary,#94a3b8)">所屬活動 *</span>
+        <select id="ppa-session-campaign" style="display:block;width:100%;margin-top:6px;padding:8px;border:1px solid var(--border,#334155);border-radius:6px;background:var(--bg-base,#0f172a);color:var(--text-primary,#f1f5f9)"></select>
+      </label>
+      <label style="display:block;margin-bottom:10px">
+        <span style="font-size:13px;color:var(--text-secondary,#94a3b8)">場次名稱 *</span>
+        <input type="text" id="ppa-session-name" maxlength="200" style="display:block;width:100%;margin-top:6px;padding:8px;border:1px solid var(--border,#334155);border-radius:6px;background:var(--bg-base,#0f172a);color:var(--text-primary,#f1f5f9)">
+      </label>
+      <label style="display:block;margin-bottom:10px">
+        <span style="font-size:13px;color:var(--text-secondary,#94a3b8)">取貨地點 *</span>
+        <select id="ppa-session-location" style="display:block;width:100%;margin-top:6px;padding:8px;border:1px solid var(--border,#334155);border-radius:6px;background:var(--bg-base,#0f172a);color:var(--text-primary,#f1f5f9)"></select>
+      </label>
+      <div style="font-size:12px;color:var(--text-muted,#64748b);margin-bottom:10px">以下時間一律為 Asia/Taipei（+08:00），伺服器將以此時區為準</div>
+      <div style="display:flex;gap:10px;margin-bottom:10px">
+        <label style="flex:1"><span style="font-size:13px;color:var(--text-secondary,#94a3b8)">取貨日期 *</span>
+          <input type="date" id="ppa-session-date" style="display:block;width:100%;margin-top:6px;padding:8px;border:1px solid var(--border,#334155);border-radius:6px;background:var(--bg-base,#0f172a);color:var(--text-primary,#f1f5f9)"></label>
+      </div>
+      <div style="display:flex;gap:10px;margin-bottom:10px">
+        <label style="flex:1"><span style="font-size:13px;color:var(--text-secondary,#94a3b8)">取貨開始時間 *</span>
+          <input type="time" id="ppa-session-start" style="display:block;width:100%;margin-top:6px;padding:8px;border:1px solid var(--border,#334155);border-radius:6px;background:var(--bg-base,#0f172a);color:var(--text-primary,#f1f5f9)"></label>
+        <label style="flex:1"><span style="font-size:13px;color:var(--text-secondary,#94a3b8)">取貨結束時間 *</span>
+          <input type="time" id="ppa-session-end" style="display:block;width:100%;margin-top:6px;padding:8px;border:1px solid var(--border,#334155);border-radius:6px;background:var(--bg-base,#0f172a);color:var(--text-primary,#f1f5f9)"></label>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:10px;margin-bottom:10px">
+        <label style="flex:1 1 200px;min-width:0"><span style="font-size:13px;color:var(--text-secondary,#94a3b8)">下單開放時間 *</span>
+          <input type="datetime-local" id="ppa-session-order-open" style="display:block;width:100%;margin-top:6px;padding:8px;border:1px solid var(--border,#334155);border-radius:6px;background:var(--bg-base,#0f172a);color:var(--text-primary,#f1f5f9)"></label>
+        <label style="flex:1 1 200px;min-width:0"><span style="font-size:13px;color:var(--text-secondary,#94a3b8)">下單截止時間 *</span>
+          <input type="datetime-local" id="ppa-session-order-cutoff" style="display:block;width:100%;margin-top:6px;padding:8px;border:1px solid var(--border,#334155);border-radius:6px;background:var(--bg-base,#0f172a);color:var(--text-primary,#f1f5f9)"></label>
+      </div>
+      <div style="display:flex;gap:10px;margin-bottom:10px">
+        <label style="flex:1"><span style="font-size:13px;color:var(--text-secondary,#94a3b8)">上限訂單數（留空＝不限量）</span>
+          <input type="number" min="0" step="1" id="ppa-session-max-orders" style="display:block;width:100%;margin-top:6px;padding:8px;border:1px solid var(--border,#334155);border-radius:6px;background:var(--bg-base,#0f172a);color:var(--text-primary,#f1f5f9)"></label>
+        <label style="flex:1"><span style="font-size:13px;color:var(--text-secondary,#94a3b8)">狀態</span>
+          <select id="ppa-session-status" style="display:block;width:100%;margin-top:6px;padding:8px;border:1px solid var(--border,#334155);border-radius:6px;background:var(--bg-base,#0f172a);color:var(--text-primary,#f1f5f9)">
+            <option value="draft">草稿</option><option value="published">發布</option>
+            <option value="paused">暫停</option><option value="cancelled">取消</option>
+          </select></label>
+      </div>
+
+      <div style="margin:14px 0 6px;font-weight:600">商品範圍</div>
+      <label style="display:block;margin-bottom:6px">
+        <input type="radio" name="ppa-session-scope" value="all_takeout" onchange="ppaOnProductScopeChange()"> 所有符合 LINE 外帶資格商品
+      </label>
+      <label style="display:block;margin-bottom:6px">
+        <input type="radio" name="ppa-session-scope" value="selected" onchange="ppaOnProductScopeChange()"> 選擇特定商品
+      </label>
+      <div id="ppa-session-all-takeout-info" style="display:none;font-size:12px;color:var(--text-muted,#64748b);margin-bottom:10px"></div>
+      <div id="ppa-session-product-picker" style="display:none;border:1px solid var(--border,#334155);border-radius:8px;padding:10px;margin-bottom:10px">
+        <input type="text" id="ppa-product-search" placeholder="搜尋商品…" oninput="ppaRenderProductPicker()" style="display:block;width:100%;margin-bottom:8px;padding:6px 8px;border:1px solid var(--border,#334155);border-radius:6px;background:var(--bg-base,#0f172a);color:var(--text-primary,#f1f5f9)">
+        <div id="ppa-product-picker-list" style="max-height:240px;overflow-y:auto"></div>
+      </div>
+
+      <label style="display:block;margin:10px 0">
+        <span style="font-size:13px;color:var(--text-secondary,#94a3b8)">變更原因（已有訂單時的重要變更必填）</span>
+        <input type="text" id="ppa-session-change-reason" maxlength="500" style="display:block;width:100%;margin-top:6px;padding:8px;border:1px solid var(--border,#334155);border-radius:6px;background:var(--bg-base,#0f172a);color:var(--text-primary,#f1f5f9)">
+      </label>
+    </div>
+    <div class="modal-footer" style="display:flex;gap:8px;justify-content:flex-end;padding:16px">
+      <button class="btn-secondary" onclick="ppaCloseSessionForm()">取消</button>
+      <button class="btn-primary" id="ppa-session-save-btn" onclick="ppaSaveSession()">儲存</button>
+    </div>
+  </div>
+</div>
+
+<!-- 🚐 快閃取餐：批次建立場次 Modal -->
+<div class="modal-overlay" id="ppa-modal-batch" style="display:none" onclick="if(event.target===this)ppaCloseBatchSessionForm()">
+  <div class="modal" style="max-width:520px">
+    <div class="modal-header">
+      <h3>📆 批次建立場次</h3>
+      <button class="modal-close" onclick="ppaCloseBatchSessionForm()">✕</button>
+    </div>
+    <div class="modal-body">
+      <label style="display:block;margin-bottom:10px">
+        <span style="font-size:13px;color:var(--text-secondary,#94a3b8)">所屬活動 *</span>
+        <select id="ppa-batch-campaign" style="display:block;width:100%;margin-top:6px;padding:8px;border:1px solid var(--border,#334155);border-radius:6px;background:var(--bg-base,#0f172a);color:var(--text-primary,#f1f5f9)"></select>
+      </label>
+      <div style="font-size:12px;color:var(--text-muted,#64748b);margin-bottom:8px">每列一個日期（YYYY-MM-DD），將套用下方共同設定，最多 100 筆</div>
+      <textarea id="ppa-batch-dates" rows="5" placeholder="2026-10-01&#10;2026-10-02&#10;2026-10-03" style="display:block;width:100%;margin-bottom:10px;padding:8px;border:1px solid var(--border,#334155);border-radius:6px;background:var(--bg-base,#0f172a);color:var(--text-primary,#f1f5f9);font-family:monospace"></textarea>
+      <label style="display:block;margin-bottom:10px">
+        <span style="font-size:13px;color:var(--text-secondary,#94a3b8)">場次名稱 *</span>
+        <input type="text" id="ppa-batch-name" maxlength="200" style="display:block;width:100%;margin-top:6px;padding:8px;border:1px solid var(--border,#334155);border-radius:6px;background:var(--bg-base,#0f172a);color:var(--text-primary,#f1f5f9)">
+      </label>
+      <label style="display:block;margin-bottom:10px">
+        <span style="font-size:13px;color:var(--text-secondary,#94a3b8)">取貨地點 *</span>
+        <select id="ppa-batch-location" style="display:block;width:100%;margin-top:6px;padding:8px;border:1px solid var(--border,#334155);border-radius:6px;background:var(--bg-base,#0f172a);color:var(--text-primary,#f1f5f9)"></select>
+      </label>
+      <div style="display:flex;gap:10px;margin-bottom:10px">
+        <label style="flex:1"><span style="font-size:13px;color:var(--text-secondary,#94a3b8)">取貨開始 *</span>
+          <input type="time" id="ppa-batch-start" style="display:block;width:100%;margin-top:6px;padding:8px;border:1px solid var(--border,#334155);border-radius:6px;background:var(--bg-base,#0f172a);color:var(--text-primary,#f1f5f9)"></label>
+        <label style="flex:1"><span style="font-size:13px;color:var(--text-secondary,#94a3b8)">取貨結束 *</span>
+          <input type="time" id="ppa-batch-end" style="display:block;width:100%;margin-top:6px;padding:8px;border:1px solid var(--border,#334155);border-radius:6px;background:var(--bg-base,#0f172a);color:var(--text-primary,#f1f5f9)"></label>
+      </div>
+      <div style="display:flex;gap:10px;margin-bottom:10px">
+        <label style="flex:1"><span style="font-size:13px;color:var(--text-secondary,#94a3b8)">下單開放（每日同一時刻） *</span>
+          <input type="time" id="ppa-batch-order-open" style="display:block;width:100%;margin-top:6px;padding:8px;border:1px solid var(--border,#334155);border-radius:6px;background:var(--bg-base,#0f172a);color:var(--text-primary,#f1f5f9)"></label>
+        <label style="flex:1"><span style="font-size:13px;color:var(--text-secondary,#94a3b8)">下單截止（每日同一時刻） *</span>
+          <input type="time" id="ppa-batch-order-cutoff" style="display:block;width:100%;margin-top:6px;padding:8px;border:1px solid var(--border,#334155);border-radius:6px;background:var(--bg-base,#0f172a);color:var(--text-primary,#f1f5f9)"></label>
+      </div>
+      <label style="display:block;margin-bottom:6px">
+        <span style="font-size:13px;color:var(--text-secondary,#94a3b8)">上限訂單數（留空＝不限量）</span>
+        <input type="number" min="0" step="1" id="ppa-batch-max-orders" style="display:block;width:100%;margin-top:6px;padding:8px;border:1px solid var(--border,#334155);border-radius:6px;background:var(--bg-base,#0f172a);color:var(--text-primary,#f1f5f9)">
+      </label>
+      <div style="font-size:12px;color:var(--text-muted,#64748b);margin:6px 0 10px">商品範圍將設為「所有符合 LINE 外帶資格商品」；建立後可個別編輯場次改為指定商品。</div>
+    </div>
+    <div class="modal-footer" style="display:flex;gap:8px;justify-content:flex-end;padding:16px">
+      <button class="btn-secondary" onclick="ppaCloseBatchSessionForm()">取消</button>
+      <button class="btn-primary" id="ppa-batch-save-btn" onclick="ppaSaveBatchSessions()">批次建立</button>
+    </div>
+  </div>
+</div>
+
+<!-- 🚐 快閃取餐：QR Code Modal -->
+<div class="modal-overlay" id="ppa-modal-qr" style="display:none" onclick="if(event.target===this)ppaCloseQrModal()">
+  <div class="modal" style="max-width:320px;text-align:center">
+    <div class="modal-header">
+      <h3>QR Code</h3>
+      <button class="modal-close" onclick="ppaCloseQrModal()">✕</button>
+    </div>
+    <div class="modal-body">
+      <div id="ppa-qr-container" style="display:flex;justify-content:center;padding:10px"></div>
+      <div id="ppa-qr-url" style="word-break:break-all;font-size:12px;color:var(--text-muted,#64748b);margin-top:8px"></div>
+    </div>
+  </div>
+</div>
+
 <!-- 報表分析頁（fix16c-hotfix：全寬老闆儀表板）-->
 <div id="page-reports" class="page">
   <div id="reports-container"></div>
@@ -741,6 +1403,8 @@
       <button class="settings-tab-btn"        data-stab="android_features" onclick="switchSettingsTab('android_features')">📱 Android 平板</button>
       <button class="settings-tab-btn"        data-stab="discount_campaigns" onclick="switchSettingsTab('discount_campaigns')">💸 折扣活動</button>
       <button class="settings-tab-btn"        data-stab="product_analysis_groups" onclick="switchSettingsTab('product_analysis_groups')">📊 商品分析群組</button>
+      <button class="settings-tab-btn"        data-stab="geo_map" onclick="switchSettingsTab('geo_map')" id="tab-btn-geo_map">🗺️ Geo Intelligence 地圖設定</button>
+      <button class="settings-tab-btn"        data-stab="ga4_realtime" onclick="switchSettingsTab('ga4_realtime')" id="tab-btn-ga4_realtime">📶 GA4 即時推估設定</button>
       <button class="settings-tab-btn"        data-stab="ads_attribution" onclick="switchSettingsTab('ads_attribution')">📣 廣告追蹤</button>
       <button class="settings-tab-btn"        data-stab="line_member" onclick="switchSettingsTab('line_member')">👤 LINE 會員登入設定</button>
       <button class="settings-tab-btn"        data-stab="line_analytics" onclick="switchSettingsTab('line_analytics')">📡 LINE 管理</button>
@@ -786,6 +1450,16 @@
     <!-- fix12: LINE 點餐入口資訊 -->
     <div class="settings-tab-panel" id="stab-line_entry" style="display:none">
       <div class="settings-grid">
+        <!-- H1.4.11：LINE 點餐頁模式——放在 LINE 點餐入口（不放「LINE 營業」），
+             因為這裡管的是「入口／點餐頁呈現方式」，不是營業開關本身。 -->
+        <div class="settings-card full" id="lineEntryModeCard">
+          <h3>🧭 LINE 點餐頁模式</h3>
+          <div id="lineEntryModeContent">載入中...</div>
+        </div>
+        <div class="settings-card full" id="ppaEnabledCard">
+          <h3>🚐 快閃取餐總開關</h3>
+          <div id="ppaEnabledContent">載入中...</div>
+        </div>
         <div class="settings-card full" id="lineEntryCard">
           <h3>📲 LINE 點餐入口資訊</h3>
           <div id="lineEntryContent">載入中...</div>
@@ -977,15 +1651,15 @@
             <input type="number" id="set-delivery_basic_fee" min="0" step="10" style="width:100px">
           </div>
           <div class="settings-row">
-            <label>滿額免基本外送費 (NT$)</label>
-            <input type="number" id="set-delivery_free_threshold" min="0" step="50"
-              placeholder="0=停用" style="width:100px">
-          </div>
-          <div class="settings-row">
             <label>優惠券可折抵外送費</label>
             <label class="toggle"><input type="checkbox" id="set-coupon_apply_to_delivery_fee"><span class="slider"></span></label>
           </div>
         </div>
+
+        <!-- C5：移除「滿額免基本外送費（NT$）」輸入欄位——舊版全店滿額門檻不再從後台
+             編輯，新設定一律由下方「距離級距外送費」每列自己的優惠模式控制。
+             delivery_free_threshold 資料庫欄位保留，僅供尚未儲存過新版級距規則的
+             舊店 fallback 使用（見 utils/deliveryFeeCalc.js hasTierPromotionConfiguration()）。 -->
 
         <div class="settings-card" style="grid-column:1/-1">
           <h3>📏 距離級距外送費</h3>
@@ -993,6 +1667,7 @@
             依實際駕車距離（Google Routes API）計算，各級距費用為「達到該距離的費用」。<br>
             範例：0-3km = NT$50，3-5km = NT$80，5-7km = NT$120
           </p>
+          <button type="button" id="applySuggestedDeliveryRulesBtn" class="btn-secondary" onclick="applySuggestedDeliveryRules()" style="margin-bottom:12px">✨ 套用建議級距</button>
           <div id="delivery-rules-editor" style="margin-bottom:12px"></div>
           <button class="btn-secondary" onclick="addDeliveryRule()" style="margin-right:8px">➕ 新增級距</button>
           <button class="btn-primary"   onclick="saveDeliveryFeeSettings()" style="float:right">💾 儲存外送費設定</button>
@@ -1410,6 +2085,32 @@
               </div>
             </label>
           </div>
+          <!-- R54.4／MBV2-HF1-C6.2 PREORDER_CUTOFF：外帶預訂截止規則（依顧客選擇的取餐日期決定最晚下單時間；預設關閉）-->
+          <div id="takeout-preorder-cutoff-card" style="border:1px dashed var(--border);border-radius:8px;padding:12px;margin-bottom:14px">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+              <label class="checkbox-label" style="margin:0;gap:8px">
+                <input type="checkbox" id="set-takeout_preorder_cutoff_enabled" onchange="renderPreorderCutoffPreview('takeout')">
+                <span style="font-size:13px;font-weight:700">啟用外帶預訂截止規則</span>
+              </label>
+              <span style="font-size:11px;color:var(--text-muted)">只適用 LINE 外帶；宅配與快閃維持原本規則</span>
+            </div>
+            <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:flex-end">
+              <label style="min-width:150px">
+                <div style="font-size:12px;font-weight:700;color:var(--text-secondary);margin-bottom:6px">取餐日前幾個日曆日截止</div>
+                <input type="number" id="set-takeout_preorder_cutoff_days_before" min="0" max="60" step="1" placeholder="例：1" class="form-input" style="width:100%" oninput="renderPreorderCutoffPreview('takeout')">
+              </label>
+              <label style="min-width:150px">
+                <div style="font-size:12px;font-weight:700;color:var(--text-secondary);margin-bottom:6px">截止時間</div>
+                <input type="time" id="set-takeout_preorder_cutoff_time" class="form-input" style="width:100%" oninput="renderPreorderCutoffPreview('takeout')">
+              </label>
+              <button type="button" class="btn-primary" style="background:#06C755;border-color:#06C755" onclick="savePreorderCutoffRule('takeout')">💾 儲存外帶預訂截止</button>
+            </div>
+            <div style="font-size:11px;color:var(--text-muted);margin-top:8px;line-height:1.6">
+              0＝取餐當日指定時間截止（可接受當日預訂）；1＝取餐前一日；N＝取餐日前 N 個日曆日。以台灣時間計算，到達截止時間即停止接受新訂單。<br>
+              與營業日、公休、備餐時間、可預訂天數、停售及額度同時成立；不影響已成立的訂單、購物車與顧客登記。
+            </div>
+            <div id="takeout-preorder-cutoff-preview" style="font-size:12px;margin-top:8px;padding:8px 10px;border-radius:6px;background:var(--bg-secondary,#f6f6f6);line-height:1.7"></div>
+          </div>
           <h4 style="font-size:13px;font-weight:700;margin-bottom:10px;color:var(--text-secondary)">外帶每週營業時間</h4>
           <div id="takeoutBizHoursGrid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px;width:100%;box-sizing:border-box"></div>
           <button class="btn-primary" style="margin-top:12px;background:#06C755;border-color:#06C755" onclick="saveTakeoutDeliveryRule('takeout')">💾 儲存外帶設定</button>
@@ -1453,6 +2154,32 @@
                 <div style="font-size:11px;color:var(--text-muted);margin-top:2px">開啟後客人可選明天 / 後天外送時間</div>
               </div>
             </label>
+          </div>
+          <!-- R54.4／MBV2-HF1-C6.2 PREORDER_CUTOFF：外送預訂截止規則（依顧客選擇的取餐日期決定最晚下單時間；預設關閉）-->
+          <div id="delivery-preorder-cutoff-card" style="border:1px dashed var(--border);border-radius:8px;padding:12px;margin-bottom:14px">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+              <label class="checkbox-label" style="margin:0;gap:8px">
+                <input type="checkbox" id="set-delivery_preorder_cutoff_enabled" onchange="renderPreorderCutoffPreview('delivery')">
+                <span style="font-size:13px;font-weight:700">啟用外送預訂截止規則</span>
+              </label>
+              <span style="font-size:11px;color:var(--text-muted)">只適用 LINE 外送；宅配與快閃維持原本規則</span>
+            </div>
+            <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:flex-end">
+              <label style="min-width:150px">
+                <div style="font-size:12px;font-weight:700;color:var(--text-secondary);margin-bottom:6px">取餐日前幾個日曆日截止</div>
+                <input type="number" id="set-delivery_preorder_cutoff_days_before" min="0" max="60" step="1" placeholder="例：1" class="form-input" style="width:100%" oninput="renderPreorderCutoffPreview('delivery')">
+              </label>
+              <label style="min-width:150px">
+                <div style="font-size:12px;font-weight:700;color:var(--text-secondary);margin-bottom:6px">截止時間</div>
+                <input type="time" id="set-delivery_preorder_cutoff_time" class="form-input" style="width:100%" oninput="renderPreorderCutoffPreview('delivery')">
+              </label>
+              <button type="button" class="btn-primary" style="background:#06C755;border-color:#06C755" onclick="savePreorderCutoffRule('delivery')">💾 儲存外送預訂截止</button>
+            </div>
+            <div style="font-size:11px;color:var(--text-muted);margin-top:8px;line-height:1.6">
+              0＝取餐當日指定時間截止（可接受當日預訂）；1＝取餐前一日；N＝取餐日前 N 個日曆日。以台灣時間計算，到達截止時間即停止接受新訂單。<br>
+              與營業日、公休、備餐時間、可預訂天數、停售及額度同時成立；不影響已成立的訂單、購物車與顧客登記。
+            </div>
+            <div id="delivery-preorder-cutoff-preview" style="font-size:12px;margin-top:8px;padding:8px 10px;border-radius:6px;background:var(--bg-secondary,#f6f6f6);line-height:1.7"></div>
           </div>
           <h4 style="font-size:13px;font-weight:700;margin-bottom:10px;color:var(--text-secondary)">外送每週營業時間</h4>
           <div id="deliveryBizHoursGrid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px;width:100%;box-sizing:border-box"></div>
@@ -1529,11 +2256,13 @@
               <div style="font-size:12px;font-weight:700;color:var(--text-secondary);margin-bottom:6px">當日最短備餐時間（分鐘）</div>
               <input type="number" id="set-same_day_preorder_minutes" min="0" step="5" placeholder="30" class="form-input" style="width:100%">
               <div style="font-size:11px;color:var(--text-muted);margin-top:4px">客人選今天取餐，可選時段需超過「現在+N分鐘」</div>
+              <div style="font-size:11px;color:#e65100;margin-top:4px">⚠️ 目前版本此欄位只保存、未參與下單判斷；實際生效的是外帶／外送接單規則中的「最短備餐時間」。</div>
             </label>
             <label>
               <div style="font-size:12px;font-weight:700;color:var(--text-secondary);margin-bottom:6px">隔日最短預訂時間（小時）</div>
               <input type="number" id="set-next_day_preorder_hours" min="0" step="1" placeholder="2" class="form-input" style="width:100%">
               <div style="font-size:11px;color:var(--text-muted);margin-top:4px">預留給明天 / 後天的最短前置時間</div>
+              <div style="font-size:11px;color:#e65100;margin-top:4px">⚠️ 目前版本此欄位只保存、未參與下單判斷。若要依取餐日期設定最晚下單時間，請使用上方外帶／外送接單規則中的「預訂截止規則」。</div>
             </label>
             <label>
               <div style="font-size:12px;font-weight:700;color:var(--text-secondary);margin-bottom:6px">顧客可提前預訂天數</div>
@@ -1789,63 +2518,53 @@
 
     <!-- fix18-09F：商品分析群組 Tab Panel -->
     <div class="settings-tab-panel" id="stab-migration" style="display:none">
-      <div class="settings-grid">
-        <!-- 匯出快速搬家檔 -->
-        <div class="settings-card">
+      <!-- R54.4-MBV2：資料備份／搬家 V2（分類備份、選擇性還原、日期篩選、256MB 上傳） -->
+      <div id="mbv2Storage" class="mbv2-storage" style="display:none"></div>
+      <div class="settings-grid mbv2-grid">
+        <!-- A. 匯出快速搬家檔 -->
+        <div class="settings-card mbv2-card">
           <h3>📤 匯出快速搬家檔</h3>
-          <p style="font-size:13px;color:var(--text-secondary,#94a3b8);margin-bottom:16px">
-            下載目前店家的完整營運資料 JSON，可用於升級版本、搬主機、備份還原。
-          </p>
-          <div style="background:rgba(6,199,85,.08);border:1px solid rgba(6,199,85,.25);border-radius:8px;padding:12px;margin-bottom:16px;font-size:12px;color:#a3e0b8">
-            ℹ️ 匯出內容包含：商品、分類、訂單、食材、LINE 預購、折扣活動、庫存異動、LINE 會員、會員歷程與 Analytics 事件（含來源／Campaign 歸因、Verify／登入歷史）。
+          <div class="mbv2-modes" role="radiogroup" aria-label="匯出模式">
+            <label><input type="radio" name="mbv2ExportMode" value="full" checked onchange="mbv2OnExportModeChange()"> <strong>完整匯出</strong><span>一鍵下載本店全部資料（可用於災難復原）</span></label>
+            <label><input type="radio" name="mbv2ExportMode" value="selective" onchange="mbv2OnExportModeChange()"> <strong>選擇性匯出</strong><span>只下載勾選的分類，訂單／預購／Analytics 可依日期</span></label>
           </div>
-          <div id="migrationExportPreview" style="display:none;background:var(--bg-base,#0f172a);border:1px solid var(--border,#334155);border-radius:8px;padding:12px;margin-bottom:12px;font-size:12px"></div>
-          <button class="btn-primary" onclick="exportMigrationFile()" style="width:100%">⬇️ 下載快速搬家檔</button>
-          <div id="migrationExportStatus" style="margin-top:10px;font-size:13px"></div>
+          <div class="mbv2-toolbar" id="mbv2ExportToolbar" style="display:none">
+            <button type="button" class="btn-secondary mbv2-sm" onclick="mbv2ExportSelectAll(true)">全選</button>
+            <button type="button" class="btn-secondary mbv2-sm" onclick="mbv2ExportSelectAll(false)">取消全選</button>
+          </div>
+          <div id="mbv2ExportList" class="mbv2-list"><div class="mbv2-muted">載入中…</div></div>
+          <label class="mbv2-inline"><input type="checkbox" id="mbv2ExportGzip"> 壓縮下載（.json.gz，檔案約小 5～10 倍，匯入時可直接選用）</label>
+          <div id="mbv2ExportSummary" class="mbv2-summary"></div>
+          <button class="btn-primary" id="mbv2ExportBtn" onclick="mbv2DoExport()" style="width:100%">⬇️ 下載搬家檔</button>
+          <div id="mbv2ExportStatus" class="mbv2-status"></div>
         </div>
 
-        <!-- 匯入快速搬家檔 -->
-        <div class="settings-card">
+        <!-- B. 匯入快速搬家檔 -->
+        <div class="settings-card mbv2-card">
           <h3>📥 匯入快速搬家檔</h3>
-          <p style="font-size:13px;color:var(--text-secondary,#94a3b8);margin-bottom:12px">
-            選擇先前匯出的搬家檔，還原到目前店家。
-          </p>
-
-          <div style="margin-bottom:12px">
-            <label style="font-size:13px;color:var(--text-secondary,#94a3b8);margin-bottom:6px;display:block">選擇 JSON 搬家檔</label>
-            <input type="file" id="migrationFileInput" accept=".json" onchange="onMigrationFileSelected(this)"
-              style="font-size:13px;padding:8px;border:1px dashed var(--border,#334155);border-radius:8px;width:100%;box-sizing:border-box;background:transparent;color:var(--text-primary,#f1f5f9);cursor:pointer">
-          </div>
-
-          <div id="migrationPreviewBox" style="display:none;background:var(--bg-base,#0f172a);border:1px solid var(--border,#334155);border-radius:8px;padding:12px;margin-bottom:12px;font-size:13px">
-            <div style="font-weight:700;margin-bottom:8px;color:var(--accent,#3b82f6)">📋 檔案預覽</div>
-            <div id="migrationPreviewSummary"></div>
-            <div id="migrationCrossStoreWarn" style="display:none;margin-top:8px;padding:8px;background:rgba(239,68,68,.1);border:1px solid rgba(239,68,68,.3);border-radius:6px;font-size:12px;color:#f87171"></div>
-          </div>
-
-          <div id="migrationModeBox" style="display:none;margin-bottom:12px">
-            <label style="font-size:13px;color:var(--text-secondary,#94a3b8);margin-bottom:6px;display:block">匯入模式</label>
-            <div style="display:flex;flex-direction:column;gap:6px">
-              <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;font-size:13px">
-                <input type="radio" name="migrationMode" value="skip" checked style="margin-top:2px"> 
-                <div><strong>跳過重複</strong> — 已存在的資料不覆蓋（補資料用）</div>
-              </label>
-              <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;font-size:13px">
-                <input type="radio" name="migrationMode" value="overwrite" style="margin-top:2px">
-                <div><strong>覆蓋更新</strong> — 已存在的資料以備份檔為準（搬家用）</div>
-              </label>
-              <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;font-size:13px">
-                <input type="radio" name="migrationMode" value="purge" style="margin-top:2px">
-                <div><strong>清空本店後還原</strong> — 先清空本店資料再匯入（完整還原用，不影響其他店家）</div>
-              </label>
+          <p class="mbv2-muted">支援新版分類備份、舊版完整備份（.json）與壓縮檔（.json.gz）。<span id="mbv2LimitText"></span></p>
+          <input type="file" id="mbv2FileInput" accept=".json,.gz,application/json,application/gzip" onchange="mbv2OnFileSelected(this)" class="mbv2-file">
+          <div id="mbv2UploadProgress" class="mbv2-progress" style="display:none"><div class="mbv2-bar"><div id="mbv2UploadBar"></div></div><span id="mbv2UploadText"></span></div>
+          <div id="mbv2BackupInfo" class="mbv2-box" style="display:none"></div>
+          <div id="mbv2ImportOptions" style="display:none">
+            <div class="mbv2-label">1. 選擇要匯入的資料分類</div>
+            <div class="mbv2-toolbar">
+              <button type="button" class="btn-secondary mbv2-sm" id="mbv2ImpAllBtn" onclick="mbv2ImportSelectAll(true)">全選</button>
+              <button type="button" class="btn-secondary mbv2-sm" id="mbv2ImpNoneBtn" onclick="mbv2ImportSelectAll(false)">取消全選</button>
             </div>
+            <div id="mbv2ImportCats" class="mbv2-list"></div>
+            <div class="mbv2-label">2. 選擇匯入模式</div>
+            <div class="mbv2-modes" role="radiogroup" aria-label="匯入模式">
+              <label><input type="radio" name="mbv2ImportMode" value="skip" checked onchange="mbv2OnImportOptionChange()"> <strong>跳過已存在</strong><span>已存在的資料完全不動，只補上缺少的紀錄（建議用於恢復歷史訂單）</span></label>
+              <label><input type="radio" name="mbv2ImportMode" value="merge" onchange="mbv2OnImportOptionChange()"> <strong>安全合併</strong><span>保留現有資料、補上缺少的紀錄並填入空白欄位；值不同時列為衝突，不覆蓋</span></label>
+              <label id="mbv2ReplaceLabel"><input type="radio" name="mbv2ImportMode" value="replace" onchange="mbv2OnImportOptionChange()"> <strong class="mbv2-danger">完整取代（災難復原）</strong><span>先清除本店對應資料再還原。僅限完整備份；需輸入店家代碼與登入密碼；執行前自動建立並驗證整份資料庫安全快照</span></label>
+            </div>
+            <div id="mbv2CrossBox"></div>
+            <button class="btn-secondary" id="mbv2PreviewBtn" onclick="mbv2DoPreview()" style="width:100%">🔍 預覽資料差異（唯讀，不會修改資料）</button>
+            <div id="mbv2PreviewBox" class="mbv2-box" style="display:none"></div>
+            <button class="btn-primary" id="mbv2ImportBtn" onclick="mbv2ConfirmImport()" style="width:100%;display:none" disabled>✅ 確認匯入</button>
           </div>
-
-          <div style="display:flex;gap:8px">
-            <button id="migrationPreviewBtn" class="btn-secondary" onclick="previewMigrationFile()" style="display:none;flex:1">🔍 預覽匯入</button>
-            <button id="migrationImportBtn" class="btn-primary" onclick="confirmMigrationImport()" style="display:none;flex:1">✅ 確認匯入</button>
-          </div>
-          <div id="migrationImportStatus" style="margin-top:10px;font-size:13px"></div>
+          <div id="mbv2ImportStatus" class="mbv2-status"></div>
         </div>
       </div>
     </div>
@@ -1865,6 +2584,180 @@
         </div>
       </div>
     </div>
+
+    <!-- fix18-10-hotfix30-B5-R5.2-B3：Geo Intelligence 地圖設定（沿用 Store Settings，
+         不另建第二套設定框架；只做 UI/Preview/Validation，不重新設計 R5.2-B2 的
+         Geo Map Core，viewport/boundary 計算全部呼叫 geo-intelligence-map.js 既有的
+         pure function）。所有 JS handler 一律使用 geoMapSettings* 命名空間，避免與
+         Core（geoMapState／GEO_MAP_SCOPE_MODES／geoInitMap 等）同名衝突。 -->
+    <div class="settings-tab-panel" id="stab-geo_map" style="display:none">
+      <div class="settings-grid">
+        <div class="settings-card full">
+          <fieldset class="geo-settings-fieldset">
+            <legend>🗺️ 地圖聚焦模式</legend>
+            <p class="settings-hint">決定 Geo Intelligence Dashboard 地圖預設顯示的範圍，不同商家可各自設定，不會互相影響。</p>
+            <div class="geo-settings-radio-group">
+              <label class="geo-settings-radio">
+                <input type="radio" name="geo_map_scope_mode" id="geo-scope-store_location" value="store_location" onchange="geoMapSettingsOnScopeModeChange()">
+                <span>店家位置</span>
+              </label>
+              <label class="geo-settings-radio">
+                <input type="radio" name="geo_map_scope_mode" id="geo-scope-districts" value="districts" onchange="geoMapSettingsOnScopeModeChange()">
+                <span>行政區</span>
+              </label>
+              <label class="geo-settings-radio">
+                <input type="radio" name="geo_map_scope_mode" id="geo-scope-custom_bounds" value="custom_bounds" onchange="geoMapSettingsOnScopeModeChange()">
+                <span>自訂範圍</span>
+              </label>
+              <label class="geo-settings-radio">
+                <input type="radio" name="geo_map_scope_mode" id="geo-scope-data_bounds" value="data_bounds" onchange="geoMapSettingsOnScopeModeChange()">
+                <span>依分析資料</span>
+              </label>
+            </div>
+          </fieldset>
+          <p class="settings-hint" id="geo-settings-data-bounds-hint" style="display:none">此模式會依目前符合篩選條件的 Geo 資料分布自動聚焦；若目前沒有可用資料，會改用下方「台灣全域」fallback（<strong>不會</strong> fallback 桃園）。</p>
+        </div>
+
+        <div class="settings-card">
+          <h3>🔍 預設縮放層級</h3>
+          <label for="geo-settings-zoom">縮放（5～18）</label>
+          <input type="range" id="geo-settings-zoom" min="5" max="18" step="1" value="12"
+                 aria-describedby="geo-settings-zoom-error" oninput="geoMapSettingsOnZoomChange()">
+          <div class="geo-settings-zoom-value" id="geo-settings-zoom-value" aria-live="polite">12</div>
+          <p class="settings-hint geo-settings-error" id="geo-settings-zoom-error" style="display:none" role="alert"></p>
+        </div>
+
+        <div class="settings-card" id="geo-settings-store-location-block">
+          <h3>📍 店家定位</h3>
+          <label for="geo-settings-lat">Latitude</label>
+          <input type="text" id="geo-settings-lat" inputmode="decimal" placeholder="例如：24.9998"
+                 aria-describedby="geo-settings-lat-error" oninput="geoMapSettingsOnLatLngChange()">
+          <p class="settings-hint geo-settings-error" id="geo-settings-lat-error" style="display:none" role="alert"></p>
+          <label for="geo-settings-lng">Longitude</label>
+          <input type="text" id="geo-settings-lng" inputmode="decimal" placeholder="例如：121.2168"
+                 aria-describedby="geo-settings-lng-error" oninput="geoMapSettingsOnLatLngChange()">
+          <p class="settings-hint geo-settings-error" id="geo-settings-lng-error" style="display:none" role="alert"></p>
+          <button type="button" class="btn-secondary" onclick="geoMapSettingsUseCurrentLocation()">📡 取得目前定位</button>
+          <p class="settings-hint" id="geo-settings-location-status" aria-live="polite"></p>
+        </div>
+
+        <div class="settings-card" id="geo-settings-districts-block" style="display:none">
+          <h3>🏘️ 行政區設定</h3>
+          <p class="settings-hint" id="geo-settings-manifest-coverage-hint" aria-live="polite">目前系統已提供的行政區邊界：載入中…</p>
+          <label for="geo-settings-city">縣市</label>
+          <select id="geo-settings-city" onchange="geoMapSettingsOnCityChange()"></select>
+          <div id="geo-settings-district-list" class="geo-settings-district-list" role="group" aria-label="行政區多選（可複選）"></div>
+          <p class="settings-hint geo-settings-error" id="geo-settings-district-error" style="display:none" role="alert"></p>
+          <label class="geo-settings-checkbox">
+            <input type="checkbox" id="geo-settings-auto-fit-bounds" checked onchange="geoMapSettingsOnAutoFitChange()">
+            <span>依行政區範圍自動縮放（auto_fit_bounds）</span>
+          </label>
+        </div>
+
+        <div class="settings-card" id="geo-settings-bounds-block" style="display:none">
+          <h3>📐 自訂範圍</h3>
+          <label for="geo-settings-bounds-south">South</label>
+          <input type="text" id="geo-settings-bounds-south" inputmode="decimal" oninput="geoMapSettingsOnBoundsChange()">
+          <label for="geo-settings-bounds-west">West</label>
+          <input type="text" id="geo-settings-bounds-west" inputmode="decimal" oninput="geoMapSettingsOnBoundsChange()">
+          <label for="geo-settings-bounds-north">North</label>
+          <input type="text" id="geo-settings-bounds-north" inputmode="decimal" oninput="geoMapSettingsOnBoundsChange()">
+          <label for="geo-settings-bounds-east">East</label>
+          <input type="text" id="geo-settings-bounds-east" inputmode="decimal" oninput="geoMapSettingsOnBoundsChange()">
+          <p class="settings-hint geo-settings-error" id="geo-settings-bounds-error" style="display:none" role="alert"></p>
+          <div class="geo-settings-btn-row">
+            <button type="button" class="btn-secondary" onclick="geoMapSettingsApplyCurrentPreviewToBounds()">🎯 套用目前預覽範圍</button>
+          </div>
+        </div>
+
+        <div class="settings-card full">
+          <h3>🗺️ Preview</h3>
+          <div id="geo-settings-preview-map" class="geo-settings-preview-map" role="application" aria-label="地圖聚焦範圍預覽">
+            <div class="geo-settings-preview-loading" id="geo-settings-preview-loading">地圖載入中…</div>
+          </div>
+          <p class="settings-hint" id="geo-settings-preview-status" aria-live="polite"></p>
+        </div>
+      </div>
+
+      <div class="geo-settings-btn-row geo-settings-footer-actions">
+        <button class="btn-primary" id="geo-settings-save-btn" onclick="geoMapSettingsSave()">💾 儲存設定</button>
+        <button type="button" class="btn-secondary" onclick="geoMapSettingsReload()">🔄 重新載入已儲存設定</button>
+        <button type="button" class="btn-secondary" onclick="geoMapSettingsRestoreDefaults()">↺ 還原系統預設</button>
+      </div>
+    </div>
+
+    <!-- fix18-10-hotfix30-B5-R5.4-G1.5-B2a：GA4 Realtime Visitor Geo Layer 的
+         Settings UI。沿用既有 settings 表／settings-tab-panel 架構，不另建第二套
+         設定系統。所有讀寫都經由 utils/ga4RealtimeConfig.js 的白名單驗證
+         （見 routes/settings.js 的 GET/PATCH /api/settings/ga4-realtime）。 -->
+    <div class="settings-tab-panel" id="stab-ga4_realtime" style="display:none">
+      <div class="settings-grid">
+        <div class="settings-card full">
+          <h3>📶 GA4 即時推估圖層設定</h3>
+          <p class="settings-hint">Property ID 與 Stream ID 不是密碼，但只能設定於目前店家，不會與其他店家共用。</p>
+          <p class="settings-hint">Service Account 憑證由伺服器環境變數管理，本頁不顯示也不儲存 private key。</p>
+
+          <fieldset class="geo-ga4-settings-section">
+            <legend>A. 啟用狀態</legend>
+            <div class="geo-ga4-settings-field">
+              <label><input type="checkbox" id="ga4RealtimeEnabled"> 啟用 GA4 即時推估圖層</label>
+            </div>
+            <div class="geo-ga4-settings-field">
+              <label><input type="checkbox" id="ga4RealtimeAutoRefresh"> 自動更新即時資料</label>
+            </div>
+          </fieldset>
+
+          <fieldset class="geo-ga4-settings-section">
+            <legend>B. GA4 資料來源</legend>
+            <div class="geo-ga4-settings-field">
+              <label for="ga4RealtimePropertyId">GA4 Property ID（資源 ID）</label>
+              <input type="text" id="ga4RealtimePropertyId" inputmode="numeric" autocomplete="off">
+              <p class="geo-ga4-settings-help">請填 GA4『資源詳細資料』頁顯示的資源 ID，只填純數字。</p>
+              <div class="geo-ga4-settings-error" id="ga4RealtimePropertyError"></div>
+            </div>
+            <div class="geo-ga4-settings-field">
+              <label for="ga4RealtimeStreamId">GA4 Web Stream ID（串流 ID）</label>
+              <input type="text" id="ga4RealtimeStreamId" inputmode="numeric" autocomplete="off">
+              <p class="geo-ga4-settings-help">請填 GA4『網頁串流詳情』頁顯示的串流 ID，只填純數字。不是 G- 開頭的評估 ID。</p>
+              <div class="geo-ga4-settings-error" id="ga4RealtimeStreamError"></div>
+            </div>
+            <p class="geo-ga4-settings-help">Property ID 與 Stream ID 是不同欄位，請勿填反。</p>
+            <div class="geo-ga4-settings-field">
+              <label><input type="checkbox" id="ga4RealtimeSinglePropertyMode"> 使用伺服器共用 Property 模式</label>
+              <p class="geo-ga4-settings-help" id="ga4RealtimeSinglePropertyModeHint"></p>
+            </div>
+          </fieldset>
+
+          <fieldset class="geo-ga4-settings-section">
+            <legend>C. 更新策略</legend>
+            <div class="geo-ga4-settings-field">
+              <label for="ga4RealtimeCacheSeconds">Cache 秒數</label>
+              <input type="number" id="ga4RealtimeCacheSeconds" min="30" max="300" step="1">
+              <div class="geo-ga4-settings-error" id="ga4RealtimeCacheError"></div>
+            </div>
+          </fieldset>
+
+          <fieldset class="geo-ga4-settings-section">
+            <legend>D. Server 狀態</legend>
+            <div class="geo-ga4-settings-server-state" id="ga4RealtimeServerState" aria-live="polite"></div>
+          </fieldset>
+
+          <fieldset class="geo-ga4-settings-section">
+            <legend>E. 連線測試</legend>
+            <button type="button" class="btn-secondary" id="ga4RealtimeTestBtn" onclick="geoGa4SettingsTestConnection()">🔌 測試連線</button>
+            <div class="geo-ga4-settings-test-result" id="ga4RealtimeTestResult" aria-live="polite"></div>
+          </fieldset>
+
+          <div class="geo-ga4-settings-error" id="ga4RealtimeGeneralError"></div>
+          <div class="geo-ga4-settings-status" id="ga4RealtimeSettingsStatus" aria-live="polite"></div>
+
+          <div class="geo-settings-btn-row geo-settings-footer-actions">
+            <button class="btn-primary" id="ga4RealtimeSaveBtn" onclick="geoGa4SettingsSave()">💾 儲存設定</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
 
     <!-- fix18-10-hotfix23-D：廣告追蹤設定（Meta Pixel／GA4）-->
     <div class="settings-tab-panel" id="stab-ads_attribution" style="display:none">
@@ -1920,20 +2813,51 @@
             <span>啟用 LINE 會員登入</span>
           </label>
           <label>入口模式
-            <select id="set-line_member_gate_mode">
-              <option value="disabled">不限制（disabled）</option>
-              <option value="checkout">結帳前要求登入（checkout）</option>
-              <option value="entry">進站即要求登入（entry）</option>
+            <select id="set-line_member_gate_mode" onchange="updateLineMemberGateModeUI()">
+              <option value="disabled">不啟用</option>
+              <option value="friend_entry">進站引導加入官方 LINE（免登入）</option>
+              <option value="friend_checkout">結帳前引導加入官方 LINE（免登入）</option>
+              <!-- H1.4.10 REQUIRED LINE FRIEND GATE 新增：免登入・不可略過。 -->
+              <option value="friend_entry_required">進站要求加入官方 LINE（免登入・不可略過）</option>
+              <option value="friend_checkout_required">結帳前要求加入官方 LINE（免登入・不可略過）</option>
+              <option value="checkout">結帳前要求 LINE 登入</option>
+              <option value="entry">進站要求 LINE 登入</option>
             </select>
           </label>
+          <!-- H1.4.10 Phase 2：friend_entry／friend_checkout 是柔性、免登入的
+               加好友引導，語意上與 checkout／entry（強制 LINE 登入 Gate）完全
+               不同，這裡明確標示避免店家混淆兩種模式。 -->
+          <p class="settings-hint" id="lmgFriendModeHint" style="display:none;margin-top:6px">
+            💬 此模式只引導顧客加入官方 LINE，不會要求 LINE Login，也不會阻止顧客下單。可略過，不需要 LIFF ID／LINE Login Channel ID。
+          </p>
+          <!-- H1.4.10 REQUIRED LINE FRIEND GATE 新增：與柔性引導的關鍵差異
+               提示——「要求」代表不可略過、必須確認好友身份才能通過。 -->
+          <p class="settings-hint" id="lmgFriendRequiredModeHint" style="display:none;margin-top:6px">
+            🔒 此模式要求顧客必須是官方 LINE 好友才可以繼續（不可略過），但同樣不會要求 LINE Login，也不需要 LIFF ID／LINE Login Channel ID。非 LINE App 內開啟時會引導改用 LINE 開啟。
+          </p>
+          <p class="settings-hint" id="lmgAutoIdentifyHint" style="display:none;margin-top:6px">
+            📶 目前已啟用 LIFF 自動辨識；從官方 LINE LIFF 進入的顧客仍可在背景被自動辨識為會員（與此處的加好友引導是兩件事）。
+          </p>
           <label style="display:flex;align-items:center;gap:8px;margin:10px 0">
             <input type="checkbox" id="set-line_member_require_friend" style="width:auto">
             <span>要求加入官方帳號</span>
           </label>
+          <!-- H1.4.10 Phase 2：line_member_require_friend 是 checkout／entry
+               舊登入 Gate 專用的好友資格要求，friend_entry／friend_checkout
+               柔性引導模式不使用這個設定，避免店家誤以為兩者有關聯。 -->
+          <p class="settings-hint" id="lmgRequireFriendFriendModeNote" style="display:none;margin:0 0 10px">
+            ℹ️ 免登入好友引導模式不使用此設定（此設定僅用於「結帳前／進站要求 LINE 登入」模式）。
+          </p>
           <label style="display:flex;align-items:center;gap:8px;margin-bottom:10px">
             <input type="checkbox" id="set-line_member_allow_skip" style="width:auto">
             <span>允許略過（僅 entry 模式生效）</span>
           </label>
+          <!-- H1.4.10 REQUIRED LINE FRIEND GATE 新增：required 模式選中時，
+               上方 checkbox 會被 JS disable，這裡明確說明原因，避免店家誤以
+               為勾選／取消勾選這個 checkbox 能讓 required 模式變成可略過。 -->
+          <p class="settings-hint" id="lmgAllowSkipRequiredModeNote" style="display:none;margin:0 0 10px">
+            🔒 此模式固定不可略過（此設定對「要求加入官方 LINE」模式無效）。
+          </p>
           <p class="settings-hint" style="margin-top:8px">此設定同時套用於 LINE 點餐（外帶／外送）與冷藏宅配入口，不需分開設定。</p>
         </div>
         <div class="settings-card">
@@ -1980,6 +2904,114 @@
         </div>
       </div>
       <button class="btn-primary" onclick="saveLineMemberGateSettings()">💾 儲存 LINE 會員登入設定</button>
+
+      <!-- H1.4.10 Phase 4B：購物車找回設定卡。沿用既有 settings API，不新增
+           第二套 settings backend；只是同一個分頁內新增一個區塊，不另開複雜
+           Dashboard。 -->
+      <div class="settings-card" id="cartRecoveryCard" style="margin-top:24px;padding-top:20px;border-top:1px solid #eee">
+        <h3 style="margin:0 0 8px">購物車找回</h3>
+        <p class="settings-hint" style="margin:0 0 16px">
+          針對尚未完成購物、結帳或 LINE Pay 付款的顧客，在符合條件且顧客已主動同意時，可透過 LINE 提醒一次。
+        </p>
+        <p class="settings-hint" style="margin:0 0 8px">
+          只有顧客主動勾選「若本次尚未完成訂單，同意透過 LINE 提醒我一次」，且系統已辨識 LINE 會員身分、確認為好友時，才可能發送提醒。
+        </p>
+        <p class="settings-hint" style="margin:0 0 16px">
+          顧客已完成訂單、完成付款、取消同意、封鎖或非好友時，不會發送。
+        </p>
+
+        <label style="display:flex;align-items:center;gap:8px;margin:10px 0">
+          <input type="checkbox" id="set-cart_recovery_enabled" style="width:auto" onchange="updateCartRecoverySettingsUI()">
+          <span>啟用購物車找回</span>
+        </label>
+        <label style="display:flex;align-items:center;gap:8px;margin:10px 0">
+          <input type="checkbox" id="set-cart_recovery_line_enabled" style="width:auto">
+          <span>啟用 LINE 一次提醒</span>
+        </label>
+        <p class="settings-hint" id="cartRecoveryLineDisabledHint" style="display:none;margin:0 0 12px">
+          請先啟用「購物車找回」，才能開啟 LINE 一次提醒。
+        </p>
+
+        <label>購物車未前往結帳（分鐘）
+          <input class="fi" type="number" min="5" max="1440" id="set-cart_recovery_cart_delay_minutes" style="max-width:120px">
+        </label>
+        <label>已前往結帳未送單（分鐘）
+          <input class="fi" type="number" min="5" max="1440" id="set-cart_recovery_checkout_delay_minutes" style="max-width:120px">
+        </label>
+        <label>LINE Pay 已開始但未付款（分鐘）
+          <input class="fi" type="number" min="5" max="1440" id="set-cart_recovery_payment_delay_minutes" style="max-width:120px">
+        </label>
+        <label>最大提醒次數
+          <input class="fi" type="number" min="1" max="3" id="set-cart_recovery_max_attempts" style="max-width:120px">
+        </label>
+
+        <p style="margin:16px 0 8px">
+          LINE Messaging：
+          <span id="cartRecoveryLineStatus" style="font-weight:600">尚未確認</span>
+        </p>
+
+        <button class="btn-primary" onclick="saveCartRecoverySettings()">💾 儲存購物車找回設定</button>
+
+        <!-- H1.4.10 Phase 4D（此輪最小可用切面）：Recovery Dashboard 唯讀摘要，
+             直接顯示 GET /api/cart-recovery-dashboard/overview 的真實回傳值，
+             不在前端重新計算/估算任何數字。 -->
+        <div style="margin-top:24px;padding-top:16px;border-top:1px solid #eee">
+          <h4 style="margin:0 0 8px">購物車找回成效</h4>
+          <p class="settings-hint" style="margin:0 0 12px">
+            只顯示後端算好的真實數字；付款階段以外的「追回營收」目前無法可靠歸因，一律顯示「無法計算」而非估算值。
+          </p>
+          <button class="btn-secondary" onclick="loadCartRecoveryDashboard()">🔄 重新整理成效資料</button>
+          <div id="cartRecoveryDashboardPanel" style="margin-top:12px;font-size:14px;color:#333"></div>
+        </div>
+
+        <!-- H1.4.10 Phase 4C：n8n 自動排程（獨立小節，不另開新管理頁）。 -->
+        <div style="margin-top:24px;padding-top:16px;border-top:1px solid #eee">
+          <h4 style="margin:0 0 8px">n8n 自動排程</h4>
+          <p class="settings-hint" style="margin:0 0 12px">
+            n8n 只負責排程；每次真正發送前，POS 都會重新確認顧客是否仍符合提醒條件。
+          </p>
+          <label style="display:flex;align-items:center;gap:8px;margin:10px 0">
+            <input type="checkbox" id="set-cart_recovery_n8n_enabled" style="width:auto">
+            <span>啟用 n8n 自動排程</span>
+          </label>
+          <label>Recovery n8n Webhook URL
+            <input class="fi" type="text" id="set-cart_recovery_n8n_webhook_url" placeholder="https://your-n8n.example.com/webhook/...">
+          </label>
+          <label>Recovery n8n Shared Secret
+            <input class="fi" type="password" id="set-cart_recovery_n8n_secret" placeholder="留空＝保留原本設定">
+          </label>
+          <p style="margin:8px 0">
+            目前狀態：<span id="cartRecoveryN8nSecretStatus" style="font-weight:600">尚未確認</span>
+          </p>
+          <button class="btn-secondary" onclick="rotateCartRecoveryN8nSecret()">🔄 重新產生 Secret</button>
+          <button class="btn-primary" onclick="saveCartRecoverySettings()">💾 儲存 n8n 設定</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- H1.4.10 hotfix30-FRIEND-SECRET-UX：Recovery n8n Shared Secret 一次性顯示／複製
+         Modal。只在 rotate 成功「當次」由 showCartRecoverySecretOnce() 動態填入明文，
+         關閉後 closeCartRecoverySecretModal() 會清空 input.value 與記憶體變數，
+         reload 後無法再次讀回（GET /api/settings 本來就只回布林值）。 -->
+    <div class="modal-overlay" id="cartRecoverySecretModal" style="display:none" onclick="if(event.target===this)closeCartRecoverySecretModal()">
+      <div class="modal" style="max-width:460px">
+        <div class="modal-header">
+          <h3>🔑 新的 Recovery n8n Shared Secret</h3>
+          <button class="modal-close" id="cartRecoverySecretCloseBtn" onclick="closeCartRecoverySecretModal()">✕</button>
+        </div>
+        <div class="modal-body">
+          <p style="margin:0 0 12px;font-size:13px;color:var(--text-secondary,#94a3b8)">
+            此 Secret 僅顯示這一次。請立即複製並保存到 n8n 的 POS_RECOVERY_SHARED_SECRET。關閉後系統不會再次顯示此 Secret。
+          </p>
+          <input class="fi" type="text" id="cartRecoverySecretOneTimeValue" readonly
+            style="width:100%;font-family:monospace;font-size:13px;box-sizing:border-box">
+          <div id="cartRecoverySecretCopyStatus" style="margin-top:8px;font-size:12px;color:#06C755;min-height:16px"></div>
+        </div>
+        <div class="modal-footer" style="display:flex;gap:8px;justify-content:flex-end;padding:16px">
+          <button class="btn-secondary" id="cartRecoverySecretCopyBtn" onclick="copyCartRecoverySecretOnce()">📋 複製 Secret</button>
+          <button class="btn-primary" onclick="closeCartRecoverySecretModal()">關閉</button>
+        </div>
+      </div>
     </div>
 
     <!-- fix18-10-hotfix26-E：LINE Verify Health Dashboard × LINE Analytics Center -->
@@ -2414,6 +3446,24 @@
     <div class="modal-footer" style="display:flex;gap:8px;justify-content:flex-end;padding:16px">
       <button class="btn-secondary" onclick="closeMigrationPurgeConfirm()">取消</button>
       <button style="padding:10px 20px;border-radius:8px;border:none;background:#ef4444;color:#fff;font-weight:700;cursor:pointer" onclick="executeMigrationImport()">清空並還原</button>
+    </div>
+  </div>
+</div>
+
+<!-- R54.4-MBV2：完整取代二次確認 -->
+<div class="modal-overlay" id="mbv2ReplaceModal" style="display:none">
+  <div class="modal" style="max-width:460px">
+    <div class="modal-header" style="border-bottom:2px solid rgba(239,68,68,.5)"><h3 style="color:#f87171">⚠️ 完整取代（災難復原）</h3></div>
+    <div class="modal-body">
+      <div id="mbv2ReplaceImpact" class="mbv2-impact"></div>
+      <label class="mbv2-label">請輸入目前店家代碼 <strong id="mbv2ReplaceStoreId" style="color:#f87171"></strong></label>
+      <input type="text" id="mbv2ReplaceConfirmText" autocomplete="off" class="mbv2-input">
+      <label class="mbv2-label">店家登入密碼（管理員驗證）</label>
+      <input type="password" id="mbv2ReplacePassword" autocomplete="current-password" class="mbv2-input">
+    </div>
+    <div class="modal-footer" style="display:flex;gap:8px;justify-content:flex-end;padding:16px">
+      <button class="btn-secondary" onclick="mbv2CloseReplaceModal()">取消</button>
+      <button class="mbv2-btn-danger" onclick="mbv2ExecuteImport(true)">建立快照並完整取代</button>
     </div>
   </div>
 </div>
@@ -3351,11 +4401,110 @@
 <!-- Toast 通知 -->
 <div class="toast-container" id="toastContainer"></div>
 
-<script src="/js/line-member-gate.js?v=fix18-10-hotfix26-D"></script>
-<script src="/js/app.js?v=fix18-10-hotfix22"></script>
-<script src="/js/analytics-v2.js?v=fix18-10-hotfix24-UI"></script>
+<script src="/js/line-member-gate.js?v=h1-4-10-backend-reconcile-1"></script>
+<script src="/js/app.js?v=r54-4-mbv2-hf1-c6-2-pacas"></script>
+<script src="/js/migration-v2.js?v=r54-4-mbv2-hf1-c4"></script>
+<script src="/js/analytics-v2.js?v=r54-4-mbv2-hf1-c6-2-pacas"></script>
+<!-- fix18-10-hotfix30-B5-R5.4-G1.6-A1.2.1: 共用 Asia/Taipei 顯示 Helper（唯一的
+     瀏覽器端時間格式化來源）。必須排在 geo-visitor-layer.js／geo-live-layer.js
+     之前，兩者都改用這裡的 formatTaipeiDateTime()，不再各自手動 +8 小時或
+     直接輸出 DB 原始字串。 -->
+<script src="/js/date-time-format.js?v=fix18-10-hotfix30-B5-R5-4-G1-6-A1-2-1"></script>
+<!-- fix18-10-hotfix30-B5-R5.4-G1.6-GA4-H1.4-MAP-STATE: Geo Historical Range
+     Resolver（純函式，不綁 DOM）。必須排在 date-time-format.js 之後（用它的
+     getTaipeiCalendarDateString）、geo-range-control.js／geo-ga4-h1-panel.js／
+     geo-ga4-dashboard-layer.js 之前——這三個檔案的頂層程式碼在「解析當下」
+     就會檢查 typeof resolveGeoHistoricalRange，不是延後到呼叫時才檢查，
+     順序顛倒會讓整個 H1.4 Range 功能在瀏覽器裡永久失效（Node 測試環境的
+     require() fallback 在真實瀏覽器不存在）。 -->
+<script src="/js/geo-range-resolver.js?v=fix18-10-hotfix30-B5-R5-4-G1-6-GA4-H1-4-MAP-STATE"></script>
+<!-- fix18-10-hotfix30-B5-R5.4-G1.6-GA4-H1.4-MAP-STATE: Reusable Geo Range
+     Control（快捷按鈕／單日／自訂輸入框，Dashboard 與 Heatmap Historical
+     共用同一份程式碼、各自傳入獨立 state）。必須排在 geo-range-resolver.js
+     之後（依賴它的 resolveGeoHistoricalRange）、geo-ga4-h1-panel.js／
+     geo-ga4-dashboard-layer.js 之前。 -->
+<script src="/js/geo-range-control.js?v=fix18-10-hotfix30-B5-R5-4-G1-6-GA4-H1-4-MAP-STATE"></script>
+<script src="/js/geo-intelligence.js?v=fix18-10-hotfix30-B5-R5-1-C"></script>
+<!-- fix18-10-hotfix30-B5-R5.2-B2: Leaflet（CDN，含 integrity；載入失敗時 geo-intelligence-map.js 的
+     typeof L === 'undefined' 檢查會安全顯示「地圖元件載入中」，不會讓整個 Dashboard 崩潰） -->
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+  integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+  integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+<script src="/js/geo-intelligence-map.js?v=fix18-10-hotfix30-B5-R5-2-B2"></script>
+<link rel="stylesheet" href="/css/geo-marker-renderer.css?v=fix18-10-hotfix30-B5-R5-4-G1-6-A1-1">
+<!-- fix18-10-hotfix30-B5-R5.4-G1.6-A1.1: Geo Marker Rendering Unification —
+     單一共用 Marker Renderer（見 R5.4-G1.6-A1.1_RUNTIME_WIRING_FIX.md）。
+     必須排在 geo-visitor-layer.js／geo-live-layer.js 之前（兩者都透過
+     window.GeoMarkerRenderer 呼叫這裡定義的 renderGroup/clearGroup）。不
+     建立 L.map()／Tile Layer，本身跟 Leaflet map 生命週期無關，排在
+     Leaflet 之後只是沿用同一個 <script> 區塊順序，非硬性依賴。 -->
+<script src="/js/geo-marker-renderer.js?v=fix18-10-hotfix30-B5-R5-4-G1-6-A1-1"></script>
+<!-- fix18-10-hotfix30-B5-R5.2-B3: Geo Intelligence Settings UI（後台設定中心）。
+     只做 UI/設定流程/Preview，不重新設計 Geo Map Core：直接沿用上面
+     geo-intelligence-map.js 同一份 classic <script> 共用作用域的 pure function
+     （geoResolveInitialViewport()/geoResolveBoundarySource()/
+     _geoFilterFeaturesByDistrictCodes()），因此必須排在它之後載入。 -->
+<script src="/js/geo-map-settings.js?v=fix18-10-hotfix30-B5-R5-2-B3"></script>
+<!-- fix18-10-hotfix30-B5-R5.3-A1: Geo Intelligence Heatmap Engine（pure helper／
+     state／Leaflet render，見 R5.3-A1_COMPLETION_REPORT.md）。本輪（A1.1）
+     完全沒有修改這個檔案，只是把它接上 Dashboard UI（下面的 geo-heatmap-ui.js）。
+     必須排在 geo-intelligence-map.js 之後（重用同一個 Leaflet map instance）。 -->
+<script src="/js/geo-heatmap.js?v=fix18-10-hotfix30-B5-R5-3-A1"></script>
+<!-- fix18-10-hotfix30-B5-R5.3-A1.1: Dashboard Integration 膠水層——Tab／Control
+     Bar／Fetch＋Render 接線，見 R5.3-A1.1_COMPLETION_REPORT.md。必須排在
+     geo-heatmap.js／geo-intelligence.js／geo-intelligence-map.js／
+     analytics-v2.js 之後（會呼叫這幾個檔案既有的函式與全域狀態）。 -->
+<script src="/js/geo-heatmap-ui.js?v=fix18-10-hotfix30-B5-R5-3-A1-1"></script>
+<!-- fix18-10-hotfix30-B5-R5.3-A1.2: Analytics Visitor Geo Sync — Visitor Layer。
+     全新獨立檔案，完全沒有修改 geo-heatmap.js（Order Heatmap Engine）。必須
+     排在 geo-heatmap-ui.js 之後（Layer 切換按鈕由它呼叫這裡的函式）。 -->
+<script src="/js/geo-visitor-layer.js?v=fix18-10-hotfix30-B5-R5-3-A1-2"></script>
+<!-- fix18-10-hotfix30-B5-R5.4-G1: Geo Intelligence V2 — Live Geo Map + Heatmap
+     Foundation。全新獨立檔案：GeoLiveLayer 不建立第二張 L.map()／第二個
+     Tile Layer，一律透過 window.geoMapState.instance 重用上面已經建立好的
+     地圖（見 public/js/geo-intelligence-map.js）。必須排在 geo-intelligence-
+     map.js 之後載入。Marker Cluster／Heatmap 外掛改用本地 vendor 檔案
+     （public/js/vendor/），不是唯一依賴外部 CDN。 -->
+<link rel="stylesheet" href="/css/vendor/MarkerCluster.css">
+<link rel="stylesheet" href="/css/vendor/MarkerCluster.Default.css">
+<link rel="stylesheet" href="/css/geo-live-layer.css?v=fix18-10-hotfix30-B5-R5-4-G1">
+<script src="/js/vendor/leaflet.markercluster.js?v=fix18-10-hotfix30-B5-R5-4-G1"></script>
+<script src="/js/vendor/leaflet-heat.js?v=fix18-10-hotfix30-B5-R5-4-G1"></script>
+<script src="/js/geo-live-layer.js?v=fix18-10-hotfix30-B5-R5-4-G1"></script>
+<!-- fix18-10-hotfix30-B5-R5.4-G1.5-B1: GA4 Realtime Visitor Geo Layer（前端）。
+     全新獨立檔案，完全沒有修改 geo-heatmap.js／geo-heatmap-ui.js 既有的 Order/
+     Visitor 分支邏輯之外的東西（geo-heatmap-ui.js 的第三層 'ga4' 互斥分支是
+     G1.5 階段就已經加好的 additive 變更，見該檔案）。必須排在 geo-heatmap-ui.js
+     之後（Layer 切換由它呼叫這裡的函式）、geo-intelligence-map.js 之後（重用
+     同一個 window.geoMapState.instance + featureIndex，不建立第二張
+     L.map()／第二個 Tile Layer）。 -->
+<link rel="stylesheet" href="/css/geo-ga4-realtime-layer.css?v=fix18-10-hotfix30-B5-R5-4-G1-5-B2-3">
+<script src="/js/geo-ga4-realtime-layer.js?v=fix18-10-hotfix30-B5-R5-4-G1-5-B2-3"></script>
+<!-- fix18-10-hotfix30-B5-R5.4-G1.5-B2a：GA4 Realtime Settings UI。必須排在
+     geo-ga4-realtime-layer.js 之後（儲存成功時呼叫它的
+     geoGa4NotifySettingsChanged()）、頁面 bootstrap 之前。 -->
+<link rel="stylesheet" href="/css/geo-ga4-settings.css?v=fix18-10-hotfix30-B5-R5-4-G1-5-B2-3">
+<script src="/js/geo-ga4-settings.js?v=fix18-10-hotfix30-B5-R5-4-G1-5-B2-3"></script>
+<!-- fix18-10-hotfix30-B5-R5.4-G1.6-GA4-H1: GA4 城市歷史統計/即時快照/行政區
+     轉換地圖子面板。全新獨立檔案，完全沒有修改 geo-ga4-realtime-layer.js/
+     geo-ga4-settings.js。必須排在兩者之後（沿用同一個 window.geoMapState.
+     instance，且透過 geo-heatmap-ui.js 的 'ga4' layer 切換分支呼叫
+     window.GeoGa4H1Panel.init()/destroy()，不建立第二張地圖）。 -->
+<link rel="stylesheet" href="/css/geo-ga4-h1.css?v=fix18-10-hotfix30-B5-R5-4-G1-6-GA4-H1">
+<!-- fix18-10-hotfix30-B5-R5.4-G1.6-GA4-H1.4-MAP-STATE: Dashboard GA4 Regional
+     Overview（Read-only，只 GET 既有 persisted Historical API，永不 POST
+     sync／呼叫 Realtime／建立第二張地圖）。必須排在 geo-range-resolver.js／
+     geo-range-control.js 之後（頂層程式碼會檢查
+     typeof resolveGeoHistoricalRange，跟 geo-ga4-h1-panel.js 同一個道理）、
+     geo-heatmap-ui.js 之後或之前皆可（geoHeatUiSwitchTab() 只在函式呼叫時
+     才用 typeof geoDashboardGa4Activate 安全 guard，不是頂層檢查），排在
+     這裡是為了跟同樣依賴 geo-range-resolver.js／geo-range-control.js 的
+     geo-ga4-h1-panel.js 放在一起，方便維護。 -->
+<script src="/js/geo-ga4-dashboard-layer.js?v=fix18-10-hotfix30-B5-R5-4-G1-6-GA4-H1-4-MAP-STATE"></script>
+<script src="/js/geo-ga4-h1-panel.js?v=fix18-10-hotfix30-B5-R5-4-G1-6-GA4-H1"></script>
 <script src="/js/coupons.js?v=fix18-06"></script>
-<script src="/js/qrcode.min.js?v=fix18-09F-h2"></script>
+<script src="/js/qrcode.min.js?v=h1-4-12-r26-qr-local-1"></script>
 <script src="/license.js?v=fix18-06"></script>
 
 <!-- LINE 商品設定 Modal (v16) -->
@@ -3445,6 +4594,24 @@
         </label>
       </div>
 
+      <!-- fix18-10-hotfix30-B 第二點：LINE 點餐販售模式（僅影響 line-order.html，
+           與冷藏宅配 shipping_* 設定完全獨立，不共用勾選框）-->
+      <label style="margin-top:8px;display:block">LINE 點餐販售模式
+        <div style="display:flex;gap:16px;margin-top:4px">
+          <label class="checkbox-label">
+            <input type="checkbox" id="lineTakeoutEnabled" checked>
+            <span>🛍️ 外帶可販售</span>
+          </label>
+          <label class="checkbox-label">
+            <input type="checkbox" id="lineDeliveryEnabled" checked>
+            <span>🛵 外送可販售</span>
+          </label>
+        </div>
+        <span id="lineModeWarning" style="font-size:12px;color:#e53935;margin-top:4px;display:none">
+          ⚠️ LINE 點餐商品至少必須啟用外帶或外送其中一種販售方式。
+        </span>
+      </label>
+
       <!-- 隔日自動恢復 -->
       <label class="checkbox-label" style="margin-top:8px">
         <input type="checkbox" id="lineAutoRestore" checked>
@@ -3522,17 +4689,30 @@
               <span style="font-size:11px;color:#aaa">剩餘 ≥ 此數顯示「供應充足」</span>
             </label>
           </div>
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
-            <label style="font-size:13px;color:#555">
-              LINE 販售開始時間
-              <input type="time" id="lineSellStart" style="width:100%;margin-top:4px;padding:8px;border:1px solid #ddd;border-radius:6px;font-size:14px">
-            </label>
-            <label style="font-size:13px;color:#555">
-              LINE 販售結束時間
-              <input type="time" id="lineSellEnd" style="width:100%;margin-top:4px;padding:8px;border:1px solid #ddd;border-radius:6px;font-size:14px">
-            </label>
+          <!-- fix18-10-hotfix30-C1-回退（回退指令第一節）：商品只保留一組共同販售
+               時段，同時適用外帶與外送；不再提供獨立的外帶/外送商品販售時間欄位，
+               避免同一商品因商品時段造成「外帶可買、外送不可買」的不一致情況。
+               外帶／外送個別能否下單，完全交由店鋪通路開放狀態與營業時間判斷
+               （本次未修改半行相關邏輯）。 -->
+          <div style="margin-top:4px;padding:10px;background:#f7fff9;border:1px solid #bfe8cc;border-radius:8px">
+            <div style="font-size:13px;font-weight:700;color:#0a7a3d;margin-bottom:6px">🕒 商品販售時段</div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+              <label style="font-size:13px;color:#555">
+                開始時間
+                <input type="time" id="lineSellStart" lang="en-GB" style="width:100%;margin-top:4px;padding:8px;border:1px solid #ddd;border-radius:6px;font-size:14px;box-sizing:border-box;overflow:visible;flex-shrink:0">
+              </label>
+              <label style="font-size:13px;color:#555">
+                結束時間
+                <input type="time" id="lineSellEnd" lang="en-GB" style="width:100%;margin-top:4px;padding:8px;border:1px solid #ddd;border-radius:6px;font-size:14px;box-sizing:border-box;overflow:visible;flex-shrink:0">
+              </label>
+            </div>
+            <div style="margin-top:8px">
+              <button type="button" onclick="resetLineSellWindow()" style="padding:6px 10px;background:#fff3e0;color:#e65100;border:1px solid #ffcc80;border-radius:6px;font-size:12px;cursor:pointer">取消設定（重置）</button>
+            </div>
+            <p style="font-size:11px;color:#aaa;margin-top:8px">
+              留空代表不限販售時間，同時適用外帶與外送。實際能否下單仍依店鋪外帶／外送是否開放、正常或特殊營業階段、可取餐／配送時段判斷。
+            </p>
           </div>
-          <p style="font-size:11px;color:#aaa;margin-top:6px">販售時段留空 = 不限時段</p>
         </div>
       </div>
 
@@ -3590,10 +4770,43 @@
         宅配描述
         <textarea id="shipDescription" placeholder="空白時使用 POS 商品描述" rows="2" style="width:100%;margin-top:4px;padding:8px;border:1px solid #ddd;border-radius:6px;font-size:14px;resize:vertical"></textarea>
       </label>
-      <label style="font-size:13px;color:#555;display:block;margin-bottom:10px">
-        宅配圖片 URL
-        <input type="text" id="shipImageUrl" placeholder="空白時使用 POS 商品圖片" style="width:100%;margin-top:4px;padding:8px;border:1px solid #ddd;border-radius:6px;font-size:14px">
-      </label>
+      <!-- SHIPPING_IMAGE_UPLOAD：宅配圖片來源（沿用商品管理圖片／宅配專用圖片）。
+           只在按「儲存宅配設定」時寫入 shipping_image_url；沿用＝空值（動態跟隨商品管理圖片，不複製主圖）。 -->
+      <fieldset id="shipImgBox" style="border:1px solid var(--border,#ddd);border-radius:8px;padding:10px 12px;margin:0 0 10px">
+        <legend style="font-size:13px;color:var(--text-secondary,#555);padding:0 4px">宅配商品圖片</legend>
+        <div style="display:flex;flex-wrap:wrap;gap:6px 16px;margin-bottom:8px">
+          <label style="display:inline-flex;flex-direction:row;align-items:center;gap:6px;font-size:14px;color:var(--text-primary,#222);cursor:pointer">
+            <input type="radio" name="shipImgSource" id="shipImgSrcInherit" value="inherit" onchange="shipImgSetSource('inherit')"> 沿用商品管理圖片
+          </label>
+          <label style="display:inline-flex;flex-direction:row;align-items:center;gap:6px;font-size:14px;color:var(--text-primary,#222);cursor:pointer">
+            <input type="radio" name="shipImgSource" id="shipImgSrcCustom" value="custom" onchange="shipImgSetSource('custom')"> 使用宅配專用圖片
+          </label>
+        </div>
+        <div style="display:flex;gap:10px;align-items:flex-start">
+          <div style="flex:0 0 96px;width:96px;height:96px;border-radius:8px;background:var(--bg-card,#f1f5f9);border:1px solid var(--border,#e2e8f0);display:flex;align-items:center;justify-content:center;overflow:hidden">
+            <img id="shipImgPreview" alt="宅配商品圖片預覽" style="display:none;width:100%;height:100%;object-fit:cover">
+            <span id="shipImgNoImage" style="font-size:12px;color:var(--text-secondary,#64748b);text-align:center;line-height:1.3">📦<br>無圖片</span>
+          </div>
+          <div style="flex:1;min-width:0">
+            <div id="shipImgSourceLabel" role="status" style="font-size:13px;font-weight:700;color:#60a5fa;margin-bottom:4px"></div>
+            <div id="shipImgSourceNote" style="font-size:12px;color:var(--text-secondary,#64748b);line-height:1.45"></div>
+          </div>
+        </div>
+        <div id="shipImgCustomPanel" style="display:none;margin-top:8px">
+          <input type="file" id="shipImgFile" accept="image/png,image/jpeg,image/webp,image/gif" style="display:none" onchange="shipImgUploadFile(this)">
+          <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px">
+            <button type="button" id="shipImgPickBtn" class="btn-secondary" style="padding:6px 10px;font-size:13px" onclick="shipImgPick()">📤 選擇圖片上傳</button>
+            <button type="button" id="shipImgRemoveBtn" class="btn-secondary" style="padding:6px 10px;font-size:13px" onclick="shipImgRemoveCustom()">🗑 移除專用圖片</button>
+          </div>
+          <label style="font-size:12px;color:var(--text-secondary,#555);display:block">
+            或貼上圖片網址
+            <input type="text" id="shipImageUrl" placeholder="https://… 或 /uploads/…" oninput="shipImgOnUrlInput()" style="width:100%;margin-top:4px;padding:8px;border:1px solid #ddd;border-radius:6px;font-size:14px">
+          </label>
+          <div style="font-size:11.5px;color:var(--text-secondary,#64748b);margin-top:4px">支援 PNG／JPG／WebP／GIF，單張上限 4MB；上傳後需按「儲存宅配設定」才會套用。</div>
+        </div>
+        <div id="shipImgHint" role="status" aria-live="polite" style="display:none;font-size:12.5px;margin-top:6px"></div>
+        <button type="button" id="shipImgRestoreBtn" class="btn-secondary" style="display:none;margin-top:8px;padding:6px 10px;font-size:13px" onclick="shipImgRestoreInherit()">↩ 恢復沿用商品圖片</button>
+      </fieldset>
       <label class="checkbox-label" style="margin-bottom:6px">
         <input type="checkbox" id="shipUpsell">
         <span>設為加購商品（顯示於「加購區」而非主商品區）</span>
@@ -3605,7 +4818,7 @@
     </div>
     <div class="modal-footer">
       <button class="btn-secondary" onclick="closeShippingProductModal()">取消</button>
-      <button class="btn-primary" style="background:#1565c0;border-color:#1565c0" onclick="saveShippingProductSettings()">💾 儲存宅配設定</button>
+      <button class="btn-primary" id="shipSaveBtn" style="background:#1565c0;border-color:#1565c0" onclick="saveShippingProductSettings()">💾 儲存宅配設定</button>
     </div>
   </div>
 </div>

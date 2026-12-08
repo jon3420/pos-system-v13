@@ -6,7 +6,7 @@
 const TOKEN_KEY = 'pos_store_token';
 function getToken()           { return localStorage.getItem(TOKEN_KEY); }
 function setToken(t)          { localStorage.setItem(TOKEN_KEY, t); }
-function clearToken()         { localStorage.removeItem(TOKEN_KEY); localStorage.removeItem('pos_store_info'); }
+function clearToken()         { localStorage.removeItem(TOKEN_KEY); localStorage.removeItem('pos_store_info'); if (typeof av2RsInvalidate === 'function') { try { av2RsInvalidate('auth'); } catch (e) {} } }
 
 // ── 解析 JWT payload（不驗簽，僅用於 UI 顯示）────────
 function parseJwtPayload(token) {
@@ -201,6 +201,7 @@ async function ensureLogin() {
 
 // ── 登出 ────────────────────────────────────────────
 function posLogout() {
+  if (typeof av2RsInvalidate === 'function') { try { av2RsInvalidate('identity'); } catch (e) {} } // C5.1：登出即清除報表快取
   // fix16b: 完整清除所有 auth 相關資料
   localStorage.removeItem('pos_store_token');
   localStorage.removeItem('pos_store_info');
@@ -232,6 +233,9 @@ function hasFeature(key) {
 // 統一日期篩選狀態，所有 KPI／漏斗／購物車／商品／付款／來源／回購／未完成／健康度／建議
 // 一律共用這一個 state，不得各區塊自行算日期。
 let dashboardDateState = { preset: 'today', start_date: '', end_date: '', timezone: 'Asia/Taipei' };
+// fix18-10-hotfix30-B5-R5：新增渠道篩選狀態，供「⏰ 訂單時段分析」與（未來擴充）
+// 其他區塊同步套用；不影響既有 Analytics V2 頁面自己的渠道篩選（那邊維持獨立）。
+let dashboardChannelState = 'all';
 let _dashboardLastData = null;      // 保留最後一次成功資料，API 失敗時不讓整頁白屏
 let _dashboardProductsCache = [];   // 商品轉換排行原始資料（排序在前端做，不重打 API）
 let _dashboardProductSort = 'cart';
@@ -258,6 +262,7 @@ function loadReportsPage() {
 
   container.innerHTML = _dashboardSkeletonV2();
   renderDashboardDateControls();
+  renderDashboardChannelControls();
   loadDashboardV2();
 }
 
@@ -272,7 +277,8 @@ function _dashboardSkeletonV2() {
     <div style="display:flex;align-items:center;gap:12px;margin-bottom:16px;flex-wrap:wrap">
       <h2 style="margin:0;font-size:1.2rem">📊 老闆儀表板</h2>
     </div>
-    <div id="db-date-controls" style="margin-bottom:20px"></div>
+    <div id="db-date-controls" style="margin-bottom:12px"></div>
+    <div id="db-channel-controls" style="margin-bottom:20px"></div>
     <div id="db-body-v2"><div style="color:var(--text-secondary,#64748b);padding:20px">載入中...</div></div>
   </div>`;
 }
@@ -305,6 +311,32 @@ function renderDashboardDateControls() {
     <div style="font-size:.72rem;color:var(--text-secondary,#64748b);margin-top:6px">
       目前查詢區間：${escHtml(dashboardDateState.start_date||'—')} ～ ${escHtml(dashboardDateState.end_date||'—')}（Asia/Taipei）
     </div>`;
+}
+
+// fix18-10-hotfix30-B5-R5：渠道篩選（全部／內用／外帶／外送／宅配…），套用到
+// 「⏰ 訂單時段分析」與「訂單成立時段」KPI／圖表／餐飲時段摘要／高峰時段——
+// 這些全部沿用同一個 GET /api/analytics/dashboard?channel=，不是第二套渠道邏輯。
+// 選項清單優先取用後端回傳的 channel_filter（與 Analytics V2 共用同一份渠道定義），
+// 尚未載入過資料時用固定 fallback，兩者標籤內容一致。
+const _DASHBOARD_CHANNEL_FALLBACK = {
+  available: ['all', 'pos', 'line_takeout', 'line_delivery', 'shipping', 'reservation'],
+  labels: { all: '全部', pos: '內用／店內', line_takeout: '外帶', line_delivery: '外送', shipping: '宅配', reservation: '預訂' },
+};
+function renderDashboardChannelControls() {
+  const el = document.getElementById('db-channel-controls');
+  if (!el) return;
+  const cf = (_dashboardLastData && _dashboardLastData.channel_filter) || _DASHBOARD_CHANNEL_FALLBACK;
+  const btnStyle = (active) => `padding:5px 12px;border-radius:99px;border:1px solid var(--border,#2a2d3e);font-size:.78rem;cursor:pointer;white-space:nowrap;background:${active?'#10b981':'transparent'};color:${active?'#fff':'var(--text-secondary,#64748b)'}`;
+  el.innerHTML = `
+    <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+      <span style="font-size:.72rem;color:var(--text-secondary,#64748b)">渠道：</span>
+      ${cf.available.map(k => `<button onclick="setDashboardChannel('${k}')" style="${btnStyle(dashboardChannelState===k)}">${escHtml(cf.labels[k]||k)}</button>`).join('')}
+    </div>`;
+}
+function setDashboardChannel(ch) {
+  dashboardChannelState = ch;
+  renderDashboardChannelControls();
+  loadDashboardV2();
 }
 
 function setDashboardPreset(preset) {
@@ -350,7 +382,7 @@ async function loadDashboardV2() {
   if (!body) return;
   if (!_dashboardLastData) body.innerHTML = '<div style="color:var(--text-secondary,#64748b);padding:20px">載入中...</div>';
 
-  const params = new URLSearchParams({ preset: dashboardDateState.preset, timezone: 'Asia/Taipei' });
+  const params = new URLSearchParams({ preset: dashboardDateState.preset, timezone: 'Asia/Taipei', channel: dashboardChannelState });
   if (dashboardDateState.start_date) params.set('start_date', dashboardDateState.start_date);
   if (dashboardDateState.end_date) params.set('end_date', dashboardDateState.end_date);
 
@@ -363,7 +395,11 @@ async function loadDashboardV2() {
     const json = await res.json();
     if (!json.success) { renderDashboardLoadError(json.message || '載入失敗'); return; }
     _dashboardLastData = json;
+    // 後端可能因不合法的 channel 值而退回 'all'（見 channel_filter.current），保持前端狀態同步。
+    if (json.channel_filter && json.channel_filter.current) dashboardChannelState = json.channel_filter.current;
+    renderDashboardChannelControls();
     renderDashboardV2(json);
+    loadCartAbandonment(); // fix18-10-hotfix30-B5-R5：獨立於期間篩選，但頁面刷新時一併重新整理
   } catch (e) {
     renderDashboardLoadError(e.message);
   }
@@ -384,6 +420,22 @@ function _fmtPct(v) {
   return (v === null || v === undefined || typeof v !== 'number' || !isFinite(v)) ? '—' : (v + '%');
 }
 
+// fix18-10-hotfix30-B5-R5：共用時長格式化——取代原本 Math.round(seconds/60)+' 分'
+// 這種在數字大時會顯示「1060 分」的不直覺寫法。原 API 欄位（avg_dwell_seconds 等）
+// 本身不變，只是顯示時一律經過這個函式。
+function formatDuration(seconds) {
+  if (seconds === null || seconds === undefined || typeof seconds !== 'number' || !isFinite(seconds)) return '—';
+  const s = Math.max(0, Math.floor(seconds));
+  if (s < 60) return `${s} 秒`;
+  if (s < 3600) return `${Math.floor(s / 60)} 分`;
+  if (s < 86400) {
+    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+    return m > 0 ? `${h} 小時 ${m} 分` : `${h} 小時`;
+  }
+  const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600);
+  return h > 0 ? `${d} 天 ${h} 小時` : `${d} 天`;
+}
+
 function _nt(n) { return 'NT$' + Number(n||0).toLocaleString('zh-TW',{minimumFractionDigits:0,maximumFractionDigits:0}); }
 function _pct(a, b) { return b > 0 ? Math.round(a/b*100) + '%' : '—'; }
 
@@ -392,6 +444,14 @@ function _card(label, value, sub, color) {
     <div style="font-size:.75rem;color:var(--text-secondary,#64748b);margin-bottom:6px">${label}</div>
     <div style="font-size:1.5rem;font-weight:700;color:${color||'var(--text-primary,#e2e8f0)'}">${value}</div>
     ${sub ? `<div style="font-size:.75rem;color:var(--text-secondary,#64748b);margin-top:4px">${sub}</div>` : ''}
+  </div>`;
+}
+// fix18-10-hotfix30-B5-R5：帶 title 屬性（滑鼠停留顯示說明）的 KPI 卡片，用於容易被
+// 誤解的指標（例如「加入購物車人數」是去重人數、「未完成商品金額」不含優惠券/外送費等）。
+function _cardTip(label, value, tip, color) {
+  return `<div title="${escHtml(tip||'')}" style="background:var(--bg-card,#1a1d27);border:1px solid var(--border,#2a2d3e);border-radius:12px;padding:16px 20px;min-width:140px;cursor:help">
+    <div style="font-size:.75rem;color:var(--text-secondary,#64748b);margin-bottom:6px">${label} <span style="opacity:.6">ⓘ</span></div>
+    <div style="font-size:1.5rem;font-weight:700;color:${color||'var(--text-primary,#e2e8f0)'}">${value}</div>
   </div>`;
 }
 
@@ -411,13 +471,23 @@ function renderDashboardV2(data) {
   let html = '';
   html += renderDashboardTodo(data.todo_list);
   html += renderDashboardHome(data);
+  // fix18-10-hotfix30-B5-R5.1-C：Geo Intelligence——完全讀取 R5.1-B 已經
+  // 隨這支 API 回來的 data.geo_summary，不新增任何 API 呼叫；函式定義在
+  // public/js/geo-intelligence.js（於本檔案之後載入，見 index.html）。
+  // typeof 防禦：若該檔案因故未載入，不得讓整個 Dashboard V2 崩潰。
+  if (typeof renderDashboardGeoIntelligence === 'function') {
+    try { html += renderDashboardGeoIntelligence(data); }
+    catch (geoErr) { console.error('[dashboard] geo intelligence render failed:', geoErr); }
+  }
   html += renderDashboardKpiV3(data.kpi, data.kpi_comparison, data.range);
   html += renderDashboardHealthV2(data.health_score_v2, data.range);
   html += renderDashboardTrend30d(data.trend_30d);
-  html += `<div style="font-size:.72rem;color:var(--text-secondary,#64748b);margin:-8px 0 12px 2px">🔎 目前：全部渠道（渠道篩選請至「營運分析 V2」）</div>`;
-  html += renderDashboardFunnelV2(data.funnel, data.funnel_summary);
+  html += `<div style="font-size:.72rem;color:var(--text-secondary,#64748b);margin:-8px 0 12px 2px">🔎 目前渠道：${escHtml(((_dashboardLastData&&_dashboardLastData.channel_filter&&_dashboardLastData.channel_filter.labels)||_DASHBOARD_CHANNEL_FALLBACK.labels)[dashboardChannelState]||'全部')}（可於上方切換，會同步套用到下方「訂單成立時段分析」）</div>`;
+  html += renderDashboardFunnelV2(data.funnel, data.funnel_summary, data.conversion_v2);
   html += renderDashboardRealtime(data.realtime);
   html += renderDashboardCart(data.cart);
+  html += renderDashboardOpenCartsSection();
+  html += renderDashboardOrderHours(data.order_hour_analysis, data.order_period_analysis);
   html += renderDashboardProductsV2(data.products, data.product_tiers);
   html += renderDashboardPayments(data.payments);
   html += renderDashboardSources(data.sources);
@@ -425,6 +495,7 @@ function renderDashboardV2(data) {
   html += renderDashboardLineMemberFunnel(data.line_member_funnel);
   html += renderDashboardLineCrmKpi(data.line_crm_kpi);
   html += renderDashboardLineCrmHealth(data.line_crm_health);
+  html += renderDashboardFulfillmentConflicts(data.fulfillment_conflicts, data.fulfillment_recommendations);
   html += renderDashboardRepeatCustomers(data.repeat_customers);
   html += renderDashboardIncomplete(data.incomplete);
   html += renderDashboardRecommendations(data.recommendations);
@@ -644,7 +715,7 @@ function renderDashboardTrend30d(trend) {
 //     文字仍顯示真實百分比（可能 >100%），並在有此情形時加上一行說明。
 //   - 底部新增 summary（若有）：使用者轉換率／訂單／訪客比／付款率，用正確命名，
 //     不再全部叫「轉換率」。
-function renderDashboardFunnelV2(funnel, summary) {
+function renderDashboardFunnelV2(funnel, summary, conversionV2) {
   const insufficient = funnel && !Array.isArray(funnel) && funnel.insufficient_data;
   const stages = insufficient ? funnel.stages : funnel;
   if (!stages || !stages.length || !(stages.some(s => s.count > 0))) {
@@ -663,9 +734,11 @@ function renderDashboardFunnelV2(funnel, summary) {
     const countLabel = isOrderUnit ? `${s.count} ${s.key === 'submit_order' ? '次' : '筆'}` : `${s.count} 人`;
     const peopleNote = isOrderUnit && typeof s.unique_users === 'number'
       ? ` <span style="opacity:.75">（${s.unique_users} 人）</span>` : '';
+    // R54.4／MBV2-HF1-C6.2：purchase 事件在現金訂單成立時即寫入，不等於「已收款」→ 畫面改標成交（含現金訂單成立）
+    const _lbl = s.key === 'purchase' ? '成交（含現金訂單成立）' : s.label;
     return `<div style="margin-bottom:10px">
       <div style="display:flex;justify-content:space-between;align-items:baseline;font-size:.8rem;margin-bottom:4px;flex-wrap:wrap;gap:4px">
-        <span style="font-weight:600">${escHtml(s.label)}</span>
+        <span style="font-weight:600">${escHtml(_lbl)}</span>
         <span style="color:var(--text-secondary,#64748b);text-align:right">${countLabel}${peopleNote} · ${overall}</span>
       </div>
       <div style="width:100%;background:transparent;overflow:hidden;box-sizing:border-box">
@@ -681,9 +754,23 @@ function renderDashboardFunnelV2(funnel, summary) {
     const r = summary.rates;
     summaryHtml = `<div style="display:flex;gap:18px;flex-wrap:wrap;margin-top:14px;padding-top:12px;border-top:1px solid var(--border,#2a2d3e)">
       <div><div style="font-size:.72rem;color:var(--text-secondary,#64748b)">使用者轉換率</div><div style="font-size:1.05rem;font-weight:700">${_fmtPct(r.user_conversion_rate)}</div></div>
-      <div><div style="font-size:.72rem;color:var(--text-secondary,#64748b)">訂單／訪客比</div><div style="font-size:1.05rem;font-weight:700">${_fmtPct(r.orders_per_visitor_rate)}</div></div>
+      <div><div style="font-size:.72rem;color:var(--text-secondary,#64748b)">每位訪客平均訂單數</div><div style="font-size:1.05rem;font-weight:700">${(r.orders_per_visitor_rate === null || r.orders_per_visitor_rate === undefined) ? '—' : (Math.round(r.orders_per_visitor_rate) / 100) + ' 筆／人'}</div></div>
       <div><div style="font-size:.72rem;color:var(--text-secondary,#64748b)">付款率</div><div style="font-size:1.05rem;font-weight:700">${_fmtPct(r.payment_rate)}</div></div>
     </div>`;
+  }
+  // R54.4／MBV2-HF1-C6.2：建立紀錄／有效成立／已付款分開；購買者＝有效成立訂單的下單者（同一身分口徑）
+  //   PAYMENT_AUTH_CONVERSION_ASYNC_SCOPE_FIX：待付款、付款未完成、待核對、取消、退款只列在建立紀錄分類，不算購買者或成交
+  const g = conversionV2 && conversionV2.global;
+  if (g) {
+    const rc = g.records || {};
+    summaryHtml += `<div class="db-conv-v2" style="display:flex;gap:18px;flex-wrap:wrap;margin-top:12px;padding-top:12px;border-top:1px solid var(--border,#2a2d3e)">
+      <div><div style="font-size:.72rem;color:var(--text-secondary,#64748b)">建立紀錄</div><div style="font-size:1.05rem;font-weight:700">${rc.count || 0} 筆</div><div class="db-conv-records" style="font-size:.7rem;color:var(--text-secondary,#64748b)">待付款 ${rc.awaiting_payment || 0}・付款未完成 ${rc.failed || 0}・待核對 ${rc.under_review || 0}・已取消 ${rc.cancelled || 0}・退款 ${rc.refund || 0}</div></div>
+      <div><div style="font-size:.72rem;color:var(--text-secondary,#64748b)">有效成立訂單</div><div style="font-size:1.05rem;font-weight:700">${g.orders.count} 筆</div></div>
+      <div><div style="font-size:.72rem;color:var(--text-secondary,#64748b)">已付款</div><div style="font-size:1.05rem;font-weight:700">${g.orders.paid} 筆</div><div style="font-size:.7rem;color:var(--text-secondary,#64748b)">現金待收 ${g.orders.cash_pending}・待確認收款 ${g.orders.offline_pending || 0}</div></div>
+      <div><div style="font-size:.72rem;color:var(--text-secondary,#64748b)">購買者（有效成立）</div><div style="font-size:1.05rem;font-weight:700">${g.buyers.people} 人</div><div style="font-size:.7rem;color:var(--text-secondary,#64748b)">付款者 ${(g.payers && g.payers.people) || 0} 人</div></div>
+      <div><div style="font-size:.72rem;color:var(--text-secondary,#64748b)">訪客→購買者（人）</div><div style="font-size:1.05rem;font-weight:700">${g.rates.visitor_to_buyer_people == null ? '—／資料不足' : g.rates.visitor_to_buyer_people + '%'}</div></div>
+      <div><div style="font-size:.72rem;color:var(--text-secondary,#64748b)">每位購買者平均訂單數</div><div style="font-size:1.05rem;font-weight:700">${g.orders_per_buyer == null ? '—' : g.orders_per_buyer + ' 筆／人'}</div></div>
+    </div>${g.buyers.without_visit > 0 ? `<div style="font-size:.72rem;color:var(--text-secondary,#64748b);margin-top:4px">⚠ 有 ${g.buyers.without_visit} 位購買者沒有進站事件（追蹤覆蓋限制），未計入訪客→購買者轉換率的分子。</div>` : ''}`;
   }
   return _section('📈 轉換漏斗', rows + warn + summaryHtml);
 }
@@ -863,18 +950,432 @@ function renderDashboardCart(cart) {
       <span style="width:26px;text-align:right">${count}</span>
     </div>`;
   }).join('');
-  return _section('🛒 購物車分析',
+  return _section('🛒 購物車分析（所選期間轉換口徑）',
     `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:12px;margin-bottom:16px">
-      ${_card('加入購物車人數', cart.add_to_cart_visitors + ' 人', '', '')}
-      ${_card('已完成購買', cart.completed_carts + ' 個', '', '#10b981')}
+      ${_cardTip('加入購物車人數', cart.add_to_cart_visitors + ' 人', '依訪客／會員身分去重，不是點擊加入購物車的總次數。', '')}
+      ${_cardTip('前往結帳購物車數', (cart.checkout_carts ?? 0) + ' 個', '權威事件是 checkout_click；以購物車數（cart_id）計算，不是人數，也不含舊版 begin_checkout 事件。', '')}
+      ${_card('完成購買購物車', cart.completed_carts + ' 個', '', '#10b981')}
       ${_card('未完成購物車', cart.incomplete_carts + ' 個', '', '#f59e0b')}
       ${_card('放棄率', _fmtPct(cart.abandonment_rate), '', '#ef4444')}
-      ${_card('未完成估計金額', _nt(cart.estimated_abandoned_amount), '', '')}
-      ${_card('平均停留時間', cart.avg_dwell_seconds !== null && cart.avg_dwell_seconds !== undefined ? Math.round(cart.avg_dwell_seconds/60) + ' 分' : '—', '', '')}
+      ${_cardTip('預估未完成商品金額', _nt(cart.estimated_abandoned_amount), '此金額為尚未完成購物車中的商品金額；不代表實際損失營業額，也不一定包含外送費與折扣。', '')}
+      ${_card('平均停留時間', formatDuration(cart.avg_dwell_seconds), '', '')}
     </div>
+    <div style="font-size:.72rem;color:var(--text-secondary,#64748b);margin:-10px 0 14px 2px">👇「目前未完成商品金額」（獨立於期間篩選、依購物車快照精確計算）請見下方「📋 未完成購物車明細」區塊</div>
     <div style="font-size:.8rem;color:var(--text-secondary,#64748b);margin-bottom:8px;font-weight:600">放棄時間分布（購物車永久保留，但不代表永遠算活躍——僅分類，不刪除資料）</div>
     ${bucketHtml}`
   );
+}
+
+// ══════════════════════════════════════════════════════════════════
+// fix18-10-hotfix30-B5-R5｜📋 未完成購物車明細（獨立於「所選期間」，
+// 使用 GET /api/analytics/cart-abandonment，見 utils/cartSnapshot.js）
+// ══════════════════════════════════════════════════════════════════
+let _cartAbandonState = { status: 'all', age_bucket: 'all', identity: 'all', order_mode: 'all', page: 1, limit: 20 };
+let _cartAbandonLastResult = null;
+
+function _orderModeLabel(m) {
+  return { takeout: '外帶', delivery: '外送', shipping: '宅配', dine_in: '內用' }[m] || '未知';
+}
+// 上方渠道篩選（pos/line_takeout/line_delivery/shipping/reservation）跟這裡的
+// order_mode 篩選（takeout/delivery/shipping）是兩套不同分類，只在能明確對應時
+// 才同步，避免用不精確的猜測覆蓋使用者手動選的篩選（使用者若自己在本區塊選了
+// 特定模式，一律以那個選擇優先，見 loadCartAbandonment()）。
+function _cartOrderModeFromChannel(ch) {
+  if (ch === 'line_takeout') return 'takeout';
+  if (ch === 'line_delivery') return 'delivery';
+  if (ch === 'shipping') return 'shipping';
+  return 'all';
+}
+
+function renderDashboardOpenCartsSection() {
+  const summary = (_dashboardLastData && _dashboardLastData.cart && _dashboardLastData.cart.current_open_summary)
+    || { open_carts: 0, open_amount: 0, over_24h: 0, line_identified: 0 };
+  return _section('📋 未完成購物車明細',
+    `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px;margin-bottom:16px">
+      ${_cardTip('目前未完成購物車', summary.open_carts + ' 個', '獨立於上方日期篩選，統計最近 30 天內仍未完成的購物車（不受今天有沒有新的加入購物車事件影響）。', '#f59e0b')}
+      ${_cardTip('目前未完成商品金額', _nt(summary.open_amount), '優先使用購物車快照精確計算；沒有快照的舊資料會標示「舊資料估計」。', '')}
+      ${_card('超過 24 小時未完成', summary.over_24h + ' 個', '', '#ef4444')}
+      ${_card('具 LINE 身分未完成', summary.line_identified + ' 個', '', '#6366f1')}
+    </div>
+    <div id="db-open-cart-filters">${_renderOpenCartFilters()}</div>
+    <div id="db-open-cart-geo-summary" style="margin-bottom:14px"></div>
+    <div id="db-open-carts-body"><div style="color:var(--text-secondary,#64748b);font-size:.82rem;padding:10px 0">載入中...</div></div>`
+  );
+}
+
+// fix18-10-hotfix30-B5-R5.1-D1（Regression Cleanup）——原本這裡會另外呼叫
+// GET /api/analytics/geo/cart-attribution，導致 Dashboard 初始化流程多了一支
+// /api/analytics/geo/* fetch，打破既有 R5.1-C 「Dashboard 首頁固定只觸發 4 支
+// lazy geo endpoint」的既有測試（見 scripts/smoke-hotfix30-b5-r5-1-c-geo-ui.js
+// 「promise.all」「Lazy Load」兩組測試）。修正為：完全不再呼叫任何
+// /api/analytics/geo/* API，改成直接重用 loadCartAbandonment() 已經拿到的
+// rows（GET /api/analytics/cart-abandonment 這支既有 API 本來就已經在拿了，
+// 不是新增呼叫），在瀏覽器端就地聚合。
+//
+// 已知取捨（誠實記錄，見 CHANGELOG「Known Limitations」）：
+//   - GET /api/analytics/cart-abandonment 預設不包含「已完成購買」的購物車
+//     （見 utils/cartSnapshot.js getOpenCartRows() / _buildRowFromCandidate()：
+//     isPurchased 且未指定 includePurchased 時直接 return null）。因此這裡
+//     算出來的只是「目前未完成購物車」依區域的分布，不包含完成訂單數與成交率
+//     ——這兩欄故意不做在這個精簡區塊裡，避免顯示一個恆為 0、容易被誤解成
+//     「這個區域成交率是 0%」的假訊號。真正含「完成訂單／成交率」的區域轉換
+//     數據，既有 Geo Analytics（Analytics Center → 區域分析 → Visitor Funnel）
+//     分頁本來就有完整口徑，這裡不重複做一份。
+//   - 這裡的「訪客」欄位是「未完成購物車數」的近似值（1 個 cart_id 視為 1
+//     筆），不是跨 cart_id 用 identity_key 去重後的真人數（那個去重版本在
+//     GET /api/analytics/geo/cart-attribution，本輪刻意不在 Dashboard 首頁
+///    自動呼叫它，只有未來若該端點被其他頁面明確使用者操作觸發時才會呼叫）。
+function computeCartGeoSummaryFromRows(rows) {
+  const groups = new Map(); // area -> { carts, checkouts, abandon, cartValue }
+  rows.forEach((r) => {
+    const area = r.geo_district || r.geo_city || '未知';
+    if (!groups.has(area)) groups.set(area, { carts: 0, checkouts: 0, abandon: 0, cartValue: 0 });
+    const g = groups.get(area);
+    g.carts += 1;
+    if (r.checkout_attempt_count > 0) g.checkouts += 1;
+    if (r.status === 'abandoned') g.abandon += 1;
+    g.cartValue += Number(r.total || 0);
+  });
+
+  const ranking = [...groups.entries()].map(([area, g]) => ({
+    area, carts: g.carts, begin_checkout: g.checkouts, abandon: g.abandon, cart_value: g.cartValue,
+  })).sort((a, b) => b.carts - a.carts);
+
+  const summary = {
+    cart_count: rows.length,
+    begin_checkout_count: rows.filter((r) => r.checkout_attempt_count > 0).length,
+    abandon_count: rows.filter((r) => r.status === 'abandoned').length,
+    estimated_cart_value: rows.reduce((s, r) => s + Number(r.total || 0), 0),
+  };
+  const topAreas = ranking.slice(0, 5).map((a) => ({ area: a.area, carts: a.carts }));
+  return { summary, ranking, topAreas };
+}
+
+// 沒有任何 fetch——純粹讀 loadCartAbandonment() 已經拿到的 rows 就地渲染。
+// 容器不存在（例如頁面切走）就安靜跳過，不影響其他區塊。
+function renderCartGeoSummaryFromRows(rows) {
+  const wrap = document.getElementById('db-open-cart-geo-summary');
+  if (!wrap) return;
+  if (!rows.length) {
+    wrap.innerHTML = `<div style="font-size:.8rem;color:var(--text-secondary,#64748b)">📍 未完成購物車區域分布：目前尚無足夠資料</div>`;
+    return;
+  }
+  const { summary, ranking, topAreas } = computeCartGeoSummaryFromRows(rows);
+  renderCartGeoSummary(wrap, { summary, ranking, topAreas });
+}
+
+function renderCartGeoSummary(wrap, { summary, ranking, topAreas }) {
+  const topList = topAreas.map((a) =>
+    `<span style="display:inline-block;margin:2px 8px 2px 0;font-size:.78rem;padding:2px 8px;border-radius:99px;background:var(--bg-secondary,#1e2130);color:var(--text-secondary,#94a3b8)">${escHtml(a.area)} ${a.carts} 個</span>`
+  ).join('');
+
+  const convRows = ranking.map((a) => `<tr>
+    <td style="padding:5px 8px;font-size:12px">${escHtml(a.area)}</td>
+    <td style="padding:5px 8px;font-size:12px;text-align:right">${a.carts}</td>
+    <td style="padding:5px 8px;font-size:12px;text-align:right">${a.begin_checkout}</td>
+    <td style="padding:5px 8px;font-size:12px;text-align:right" title="購物車金額：${escHtml(_nt(a.cart_value))}">${a.abandon}</td>
+  </tr>`).join('');
+
+  wrap.innerHTML = `
+    <div style="font-size:.8rem;font-weight:700;margin-bottom:6px">📍 未完成購物車區域分布</div>
+    <div style="margin-bottom:8px">${topList}</div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:8px;margin-bottom:10px;font-size:.75rem;color:var(--text-secondary,#64748b)">
+      <div>購物車 <b style="color:var(--text-primary,#e2e8f0)">${summary.cart_count ?? 0}</b></div>
+      <div>結帳中 <b style="color:var(--text-primary,#e2e8f0)">${summary.begin_checkout_count ?? 0}</b></div>
+      <div>可能已放棄 <b style="color:var(--text-primary,#e2e8f0)">${summary.abandon_count ?? 0}</b></div>
+      <div>金額 <b style="color:var(--text-primary,#e2e8f0)">${_nt(summary.estimated_cart_value)}</b></div>
+    </div>
+    <div style="font-size:.78rem;font-weight:700;margin-bottom:4px">區域購物車分布（完成訂單／成交率請見「區域分析」分頁）</div>
+    <div style="overflow-x:auto">
+      <table style="width:100%;min-width:400px;border-collapse:collapse;font-size:.78rem">
+        <thead><tr style="color:var(--text-secondary,#64748b);text-align:left;font-size:.68rem">
+          <th style="padding:5px 8px">區域</th><th style="padding:5px 8px;text-align:right">購物車</th>
+          <th style="padding:5px 8px;text-align:right">前往結帳</th><th style="padding:5px 8px;text-align:right">可能已放棄</th>
+        </tr></thead>
+        <tbody>${convRows}</tbody>
+      </table>
+    </div>`;
+}
+
+function _renderOpenCartFilters() {
+  const st = _cartAbandonState;
+  const statusOpts = [['all', '全部'], ['active', '活躍中'], ['checkout', '結帳中'], ['abandoned', '可能已放棄']];
+  const ageOpts = [['all', '全部'], ['30m', '30分內'], ['30m_1h', '30分~1時'], ['1h_24h', '1~24時'], ['1d_3d', '1~3天'], ['3d_7d', '3~7天'], ['7d_plus', '7天以上']];
+  const idOpts = [['all', '全部'], ['line', 'LINE 會員'], ['visitor', '訪客']];
+  const modeOpts = [['all', '全部'], ['takeout', '外帶'], ['delivery', '外送'], ['shipping', '宅配']];
+  const mkBtns = (opts, cur, setter) => opts.map(([k, l]) =>
+    `<button onclick="${setter}('${k}')" style="font-size:11px;padding:3px 9px;border-radius:99px;border:1px solid var(--border,#2a2d3e);background:${cur === k ? '#6366f1' : 'transparent'};color:${cur === k ? '#fff' : 'var(--text-secondary,#64748b)'};cursor:pointer;white-space:nowrap">${l}</button>`
+  ).join('');
+  return `<div style="display:flex;flex-wrap:wrap;gap:12px;margin-bottom:12px">
+    <div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center"><span style="font-size:11px;color:var(--text-secondary,#64748b)">狀態</span>${mkBtns(statusOpts, st.status, 'setOpenCartStatus')}</div>
+    <div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center"><span style="font-size:11px;color:var(--text-secondary,#64748b)">放置時間</span>${mkBtns(ageOpts, st.age_bucket, 'setOpenCartAgeBucket')}</div>
+    <div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center"><span style="font-size:11px;color:var(--text-secondary,#64748b)">身分</span>${mkBtns(idOpts, st.identity, 'setOpenCartIdentity')}</div>
+    <div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center"><span style="font-size:11px;color:var(--text-secondary,#64748b)">模式</span>${mkBtns(modeOpts, st.order_mode, 'setOpenCartOrderMode')}</div>
+  </div>`;
+}
+function _refreshOpenCartFilterBar() {
+  const el = document.getElementById('db-open-cart-filters');
+  if (el) el.innerHTML = _renderOpenCartFilters();
+}
+function setOpenCartStatus(v) { _cartAbandonState.status = v; _cartAbandonState.page = 1; _refreshOpenCartFilterBar(); loadCartAbandonment(); }
+function setOpenCartAgeBucket(v) { _cartAbandonState.age_bucket = v; _cartAbandonState.page = 1; _refreshOpenCartFilterBar(); loadCartAbandonment(); }
+function setOpenCartIdentity(v) { _cartAbandonState.identity = v; _cartAbandonState.page = 1; _refreshOpenCartFilterBar(); loadCartAbandonment(); }
+function setOpenCartOrderMode(v) { _cartAbandonState.order_mode = v; _cartAbandonState.page = 1; _refreshOpenCartFilterBar(); loadCartAbandonment(); }
+function goOpenCartPage(delta) {
+  const totalPages = (_cartAbandonLastResult && _cartAbandonLastResult.total_pages) || 1;
+  const next = Math.min(totalPages, Math.max(1, _cartAbandonState.page + delta));
+  if (next === _cartAbandonState.page) return;
+  _cartAbandonState.page = next;
+  loadCartAbandonment();
+}
+
+// 只有 db-open-carts-body 這個容器存在（表示「老闆儀表板」分頁已經渲染過本區塊）才會
+// 實際打 API；找不到就安靜跳過，不影響 Dashboard 其他部分（例如頁面切走時的殘留呼叫）。
+async function loadCartAbandonment() {
+  const wrap = document.getElementById('db-open-carts-body');
+  if (!wrap) return;
+  const st = _cartAbandonState;
+  const effectiveOrderMode = st.order_mode !== 'all' ? st.order_mode : _cartOrderModeFromChannel(dashboardChannelState);
+  const params = new URLSearchParams({
+    status: st.status, age_bucket: st.age_bucket, identity: st.identity,
+    order_mode: effectiveOrderMode, page: String(st.page), limit: String(st.limit),
+  });
+  wrap.innerHTML = '<div style="color:var(--text-secondary,#64748b);font-size:.82rem;padding:10px 0">載入中...</div>';
+  try {
+    const res = await apiFetch('/api/analytics/cart-abandonment?' + params.toString());
+    if (!res || res.status === 403) { renderDashboardOpenCartsError('無法載入未完成購物車（功能未授權）'); return; }
+    const json = await res.json();
+    if (!json.success) { renderDashboardOpenCartsError(json.message || '載入失敗'); return; }
+    _cartAbandonLastResult = json;
+    renderDashboardOpenCartsTable(json);
+    // fix18-10-hotfix30-B5-R5.1-D1（Regression Cleanup）：不額外呼叫任何
+    // /api/analytics/geo/* API，直接重用上面這支既有 API 已經回傳的 rows
+    // 就地在瀏覽器端聚合（見 renderCartGeoSummaryFromRows() 註解）。
+    renderCartGeoSummaryFromRows(json.rows || []);
+  } catch (e) {
+    // API 失敗只影響這個子區塊，顯示安全空狀態，不得讓整個 Dashboard 中斷。
+    renderDashboardOpenCartsError((e && e.message) || '網路錯誤，請稍後再試');
+  }
+}
+function renderDashboardOpenCartsError(msg) {
+  const el = document.getElementById('db-open-carts-body');
+  if (el) el.innerHTML = `<div style="color:#ef4444;font-size:.82rem;padding:10px 0">❌ ${escHtml(msg || '載入失敗')}</div>`;
+}
+function renderDashboardOpenCartsTable(json) {
+  const el = document.getElementById('db-open-carts-body');
+  if (!el) return;
+  const rows = json.rows || [];
+  if (!rows.length) {
+    el.innerHTML = `<div style="color:var(--text-secondary,#64748b);font-size:.82rem;padding:10px 0">目前沒有符合篩選條件的未完成購物車。</div>`;
+    return;
+  }
+  const statusLabels = { active: '活躍中', checkout: '結帳中', abandoned: '可能已放棄' };
+  // fix18-10-hotfix30-B5-R5.1-D1（Cart Geo UI）——顯示規則：geo_district 有值
+  // 顯示 district；沒有 district 但有 city 顯示 city；都沒有顯示「未知」。
+  // 來源/精度一律用後端已經算好的中文文案（r.geo_context_label / r.geo_accuracy_label），
+  // 絕不直接顯示 provider 技術名稱（如 'ipapi'）或任何原始 IP/座標。
+  const geoAreaCell = (r) => {
+    const area = r.geo_district || r.geo_city || '未知';
+    const sourceLabel = r.geo_context_label || '無法辨識';
+    const accuracyLabel = r.geo_accuracy_label || '—';
+    const tip = `${sourceLabel}・${accuracyLabel}`;
+    return `<span title="${escHtml(tip)}">${escHtml(area)}</span>`;
+  };
+  const trs = rows.map(r => {
+    const customer = r.identity_type === 'line'
+      ? `${escHtml(r.display_name || 'LINE 會員')}<br><span style="font-size:10px;color:var(--text-secondary,#64748b)">${escHtml(r.line_uid_masked || '')}</span>`
+      : `訪客<br><span style="font-size:10px;color:var(--text-secondary,#64748b)">${escHtml(r.visitor_id_short || '')}</span>`;
+    const itemNames = (r.items || []).slice(0, 3).map(i => `${i.name}×${i.qty}`).join('、');
+    const itemsSummary = itemNames + ((r.items || []).length > 3 ? ` 等 ${r.items.length} 項` : '');
+    const estimatedBadge = r.estimated ? '<span style="color:#f59e0b;font-size:10px;display:block">（舊資料估計）</span>' : '';
+    return `<tr>
+      <td style="padding:6px 8px;font-size:11px;white-space:nowrap;font-family:monospace">${escHtml(r.cart_id_short || '')}</td>
+      <td style="padding:6px 8px;font-size:12px;white-space:nowrap">${customer}</td>
+      <td style="padding:6px 8px;font-size:12px;max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escHtml(itemsSummary)}">${escHtml(itemsSummary) || '—'}${estimatedBadge}</td>
+      <td style="padding:6px 8px;font-size:12px;white-space:nowrap">${_orderModeLabel(r.order_mode)}</td>
+      <td style="padding:6px 8px;font-size:12px;white-space:nowrap;max-width:100px;overflow:hidden;text-overflow:ellipsis">${escHtml(r.source || 'Direct')}</td>
+      <td style="padding:6px 8px;font-size:12px;white-space:nowrap">${geoAreaCell(r)}</td>
+      <td style="padding:6px 8px;font-size:12px;white-space:nowrap">${escHtml(r.last_stage || '')}</td>
+      <td style="padding:6px 8px;font-size:12px;white-space:nowrap">${escHtml(r.age_label || '—')}</td>
+      <td style="padding:6px 8px;font-size:12px;white-space:nowrap">${statusLabels[r.status] || escHtml(r.status || '')}</td>
+      <td style="padding:6px 8px;font-size:12px;text-align:right;white-space:nowrap">${_nt(r.total)}</td>
+      <td style="padding:6px 8px;font-size:12px;white-space:nowrap"><button onclick="openCartDetailModal('${String(r.cart_id).replace(/'/g, "\\'")}')" style="font-size:11px;padding:3px 8px;border-radius:6px;border:1px solid var(--border,#2a2d3e);background:transparent;color:#6366f1;cursor:pointer">查看詳情</button></td>
+    </tr>`;
+  }).join('');
+  const totalPages = json.total_pages || 1;
+  el.innerHTML = `<div style="overflow-x:auto">
+    <table style="width:100%;min-width:760px;border-collapse:collapse;font-size:.8rem">
+      <thead><tr style="color:var(--text-secondary,#64748b);font-size:.7rem;text-align:left">
+        <th style="padding:6px 8px">購物車</th><th style="padding:6px 8px">客人</th><th style="padding:6px 8px">商品</th>
+        <th style="padding:6px 8px">模式</th><th style="padding:6px 8px">來源</th><th style="padding:6px 8px">訪客區域</th><th style="padding:6px 8px">最後階段</th>
+        <th style="padding:6px 8px">放置時間</th><th style="padding:6px 8px">狀態</th><th style="padding:6px 8px;text-align:right">金額</th><th style="padding:6px 8px">操作</th>
+      </tr></thead>
+      <tbody>${trs}</tbody>
+    </table>
+  </div>
+  <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;font-size:.75rem;color:var(--text-secondary,#64748b);flex-wrap:wrap;gap:8px">
+    <span>共 ${json.total} 筆，第 ${json.page} / ${totalPages} 頁</span>
+    <div style="display:flex;gap:6px">
+      <button onclick="goOpenCartPage(-1)" ${json.page <= 1 ? 'disabled' : ''} style="padding:3px 10px;border-radius:6px;border:1px solid var(--border,#2a2d3e);background:transparent;color:var(--text-secondary,#64748b);cursor:${json.page <= 1 ? 'default' : 'pointer'};opacity:${json.page <= 1 ? '.4' : '1'}">← 上一頁</button>
+      <button onclick="goOpenCartPage(1)" ${json.page >= totalPages ? 'disabled' : ''} style="padding:3px 10px;border-radius:6px;border:1px solid var(--border,#2a2d3e);background:transparent;color:var(--text-secondary,#64748b);cursor:${json.page >= totalPages ? 'default' : 'pointer'};opacity:${json.page >= totalPages ? '.4' : '1'}">下一頁 →</button>
+    </div>
+  </div>`;
+}
+
+// ── 購物車詳情 Modal／Drawer ─────────────────────────────────────
+async function openCartDetailModal(cartId) {
+  _showOpenCartModalShell();
+  try {
+    const res = await apiFetch('/api/analytics/cart-abandonment/' + encodeURIComponent(cartId));
+    if (!res || res.status === 403) { _renderOpenCartModalError('無法載入購物車詳情（功能未授權）'); return; }
+    if (res.status === 404) { _renderOpenCartModalError('找不到這個購物車（可能不存在或不屬於此店家）'); return; }
+    const json = await res.json();
+    if (!json.success) { _renderOpenCartModalError(json.message || '載入失敗'); return; }
+    _renderOpenCartModalContent(json.cart);
+  } catch (e) {
+    _renderOpenCartModalError((e && e.message) || '網路錯誤，請稍後再試');
+  }
+}
+function closeCartDetailModal() {
+  const el = document.getElementById('db-cart-detail-modal');
+  if (el) el.remove();
+}
+function _showOpenCartModalShell() {
+  closeCartDetailModal(); // 避免重複點擊「查看詳情」疊出多個 modal
+  const overlay = document.createElement('div');
+  overlay.id = 'db-cart-detail-modal';
+  overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:9999;display:flex;align-items:flex-start;justify-content:center;padding:16px;overflow-y:auto;box-sizing:border-box';
+  overlay.addEventListener('click', (e) => { if (e.target === overlay) closeCartDetailModal(); });
+  overlay.innerHTML = `<div style="background:var(--bg-card,#1a1d27);border:1px solid var(--border,#2a2d3e);border-radius:14px;max-width:520px;width:100%;padding:18px;box-sizing:border-box;margin-top:24px">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+      <h3 style="margin:0;font-size:1rem">🛒 購物車詳情</h3>
+      <button onclick="closeCartDetailModal()" style="background:none;border:none;color:var(--text-secondary,#64748b);font-size:1.3rem;cursor:pointer;line-height:1;padding:0 4px">✕</button>
+    </div>
+    <div id="db-cart-detail-body"><div style="color:var(--text-secondary,#64748b);padding:20px 0;text-align:center">載入中...</div></div>
+  </div>`;
+  document.body.appendChild(overlay);
+}
+function _renderOpenCartModalError(msg) {
+  const el = document.getElementById('db-cart-detail-body');
+  if (el) el.innerHTML = `<div style="color:#ef4444;padding:12px 0;font-size:.85rem">❌ 載入失敗：${escHtml(msg || '')}</div>`;
+}
+function _renderOpenCartModalContent(c) {
+  const el = document.getElementById('db-cart-detail-body');
+  if (!el || !c) return;
+  const itemsHtml = (c.items || []).map(i => `<div style="display:flex;justify-content:space-between;gap:8px;font-size:.82rem;padding:4px 0;border-bottom:1px dashed var(--border,#2a2d3e)">
+    <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:65%">${escHtml(i.name)}${i.variant ? ` <span style="color:var(--text-secondary,#64748b)">(${escHtml(i.variant)})</span>` : ''} × ${i.qty}</span>
+    <span style="white-space:nowrap">${_nt(i.subtotal)}</span>
+  </div>`).join('') || '<div style="color:var(--text-secondary,#64748b);font-size:.8rem">（沒有商品內容）</div>';
+  const timelineHtml = (c.timeline || []).map(t => `<div style="font-size:.78rem;padding:3px 0;display:flex;gap:8px">
+    <span style="color:var(--text-secondary,#64748b);width:44px;flex-shrink:0">${escHtml(t.time || '')}</span>
+    <span style="word-break:break-word">${escHtml(t.event_name_zh || '')}${t.detail ? `：${escHtml(t.detail)}` : ''}</span>
+  </div>`).join('') || '<div style="color:var(--text-secondary,#64748b);font-size:.8rem">（沒有事件記錄）</div>';
+  const customerLine = c.identity_type === 'line'
+    ? `${escHtml(c.display_name || 'LINE 會員')}（${escHtml(c.line_uid_masked || '')}）`
+    : `訪客 ${escHtml(c.visitor_id_short || '')}`;
+  el.innerHTML = `
+    <div style="font-size:.82rem;line-height:1.8;word-break:break-word">
+      <div><b>客戶：</b>${customerLine}${c.other_device_cart_count ? ` <span style="color:var(--text-secondary,#64748b);font-size:.72rem">（此會員另有 ${c.other_device_cart_count} 個其他裝置購物車）</span>` : ''}</div>
+      <div><b>cart_id：</b><span style="font-family:monospace">${escHtml(c.cart_id_short || '')}</span>　<b>visitor：</b>${escHtml(c.visitor_id_short || '—')}</div>
+      <div><b>加入時間：</b>${escHtml(c.first_added_at || '—')}</div>
+      <div><b>最後活動：</b>${escHtml(c.last_activity_at || '—')}</div>
+      <div><b>來源／活動：</b>${escHtml(c.source || 'Direct')} / ${escHtml(c.campaign || '(No Campaign)')}</div>
+      <div><b>訂單模式：</b>${_orderModeLabel(c.order_mode)}</div>
+    </div>
+    <div style="margin:12px 0 4px;font-weight:600;font-size:.85rem">商品內容 ${c.estimated ? '<span style="color:#f59e0b;font-size:.72rem;font-weight:400">（舊資料估計）</span>' : ''}</div>
+    ${itemsHtml}
+    <div style="margin-top:8px;font-size:.85rem;display:flex;flex-direction:column;gap:2px">
+      <div style="display:flex;justify-content:space-between"><span>商品合計</span><span>${_nt(c.subtotal)}</span></div>
+      <div style="display:flex;justify-content:space-between"><span>優惠折抵</span><span>-${_nt(c.discount)}</span></div>
+      <div style="display:flex;justify-content:space-between"><span>外送費</span><span>${_nt(c.delivery_fee)}</span></div>
+      <div style="display:flex;justify-content:space-between;font-weight:700;border-top:1px solid var(--border,#2a2d3e);padding-top:4px;margin-top:2px">
+        <span>${c.estimated ? '商品估計金額' : '最終估計金額'}</span><span>${_nt(c.total)}</span>
+      </div>
+    </div>
+    <div style="margin:14px 0 6px;font-weight:600;font-size:.85rem">事件時間軸</div>
+    <div style="max-height:220px;overflow-y:auto;padding-right:4px">${timelineHtml}</div>
+  `;
+}
+
+// ══════════════════════════════════════════════════════════════════
+// fix18-10-hotfix30-B5-R5｜⏰ 訂單成立時段分析（GET /api/analytics/dashboard
+// 既有回應新增的 order_hour_analysis / order_period_analysis 欄位）
+// 用純 CSS/DIV 長條圖繪製，沒有另外建立畫布/圖表函式庫實例，因此切換
+// 訂單數／營業額或日期/channel 變動時，用 outerHTML 整段換掉即可，沒有需要
+// 額外清理的圖表物件或事件監聽器殘留。
+// ══════════════════════════════════════════════════════════════════
+let _orderHourMetric = 'orders'; // 'orders' | 'revenue'
+
+function _pctOf(part, whole) {
+  const p = Number(part) || 0, w = Number(whole) || 0;
+  if (!w || !isFinite(w) || w <= 0) return 0;
+  const v = Math.round((p / w) * 1000) / 10;
+  return isFinite(v) ? v : 0;
+}
+
+function renderDashboardOrderHours(hourData, periodData) {
+  hourData = hourData || {
+    basis_label: '訂單成立時間', timezone: 'Asia/Taipei', total_orders: 0, total_revenue: 0,
+    peak_hour: null, peak_period: null,
+    rows: Array.from({ length: 24 }, (_, h) => ({ hour: h, label: `${String(h).padStart(2,'0')}:00–${String(h).padStart(2,'0')}:59`, orders: 0, revenue: 0, avg_order_value: 0, order_share: 0, revenue_share: 0 })),
+  };
+  periodData = periodData || [];
+  const rows = hourData.rows || [];
+  const metric = _orderHourMetric;
+  const values = rows.map(r => Number(r[metric]) || 0);
+  const maxVal = Math.max(...values, 1);
+
+  const bars = rows.map(r => {
+    const val = Number(r[metric]) || 0;
+    let pct = maxVal > 0 ? Math.round((val / maxVal) * 100) : 0;
+    if (!isFinite(pct) || pct < 0) pct = 0;
+    const tip = `${r.label} ｜ 訂單數 ${r.orders} ｜ 營業額 ${_nt(r.revenue)} ｜ 平均客單 ${_nt(r.avg_order_value)} ｜ 佔比 ${_fmtPct(r.order_share)}`;
+    return `<div title="${escHtml(tip)}" style="display:flex;flex-direction:column;align-items:center;gap:3px;flex:1;min-width:14px">
+      <div style="width:100%;height:100px;display:flex;align-items:flex-end;background:transparent">
+        <div style="width:100%;background:${metric === 'orders' ? '#6366f1' : '#10b981'};border-radius:3px 3px 0 0;height:${pct}%;min-height:${val > 0 ? '2px' : '0'}"></div>
+      </div>
+      <span style="font-size:8px;color:var(--text-secondary,#64748b)">${String(r.hour).padStart(2, '0')}</span>
+    </div>`;
+  }).join('');
+
+  const peak = hourData.peak_hour;
+  const peakPeriod = hourData.peak_period;
+
+  const periodCards = periodData.map(p => `<div style="background:${p.is_peak ? 'rgba(245,158,11,.12)' : 'var(--bg-card,#1a1d27)'};border:1px solid ${p.is_peak ? '#f59e0b' : 'var(--border,#2a2d3e)'};border-radius:10px;padding:10px 12px;flex:1;min-width:120px;box-sizing:border-box">
+    <div style="font-size:.72rem;color:var(--text-secondary,#64748b);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${p.is_peak ? '🔥 ' : ''}${escHtml(p.label)}</div>
+    <div style="font-size:1rem;font-weight:700;margin-top:2px">${p.orders} 筆</div>
+    <div style="font-size:.7rem;color:var(--text-secondary,#64748b)">${_nt(p.revenue)}</div>
+  </div>`).join('');
+
+  const inner = `
+    <div style="font-size:.72rem;color:var(--text-secondary,#64748b);margin-bottom:12px">統計依據：${escHtml(hourData.basis_label || '訂單成立時間')}（${escHtml(hourData.timezone || 'Asia/Taipei')}）；只計算有效訂單（排除作廢／取消）</div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:12px;margin-bottom:16px">
+      ${_card('生意最多時段', peak ? escHtml(peak.label) : '—', '', '#f59e0b')}
+      ${_card('該時段訂單數', (peak ? peak.orders : 0) + ' 筆', '', '')}
+      ${_card('該時段營業額', _nt(peak ? peak.revenue : 0), '', '#10b981')}
+      ${_card('該時段訂單占比', peak ? _fmtPct(_pctOf(peak.orders, hourData.total_orders)) : '—', '', '')}
+    </div>
+    <div style="display:flex;gap:6px;margin-bottom:10px">
+      <button onclick="setOrderHourMetric('orders')" style="font-size:12px;padding:3px 10px;border-radius:99px;border:1px solid var(--border,#2a2d3e);background:${metric === 'orders' ? '#6366f1' : 'transparent'};color:${metric === 'orders' ? '#fff' : 'var(--text-secondary,#64748b)'};cursor:pointer">訂單數</button>
+      <button onclick="setOrderHourMetric('revenue')" style="font-size:12px;padding:3px 10px;border-radius:99px;border:1px solid var(--border,#2a2d3e);background:${metric === 'revenue' ? '#6366f1' : 'transparent'};color:${metric === 'revenue' ? '#fff' : 'var(--text-secondary,#64748b)'};cursor:pointer">營業額</button>
+    </div>
+    <div style="display:flex;gap:2px;align-items:flex-end;overflow-x:auto;padding-bottom:4px">${bars}</div>
+    <div style="font-size:.78rem;color:var(--text-secondary,#64748b);margin:16px 0 8px;font-weight:600">🍽️ 餐飲時段摘要${peakPeriod ? `（尖峰約 ${escHtml(peakPeriod.label)}）` : ''}</div>
+    <div style="display:flex;gap:10px;flex-wrap:wrap">${periodCards || '<div style="color:var(--text-secondary,#64748b);font-size:.8rem">此區間無訂單資料</div>'}</div>`;
+
+  return `<div id="db-order-hours-section" style="background:var(--bg-card,#1a1d27);border:1px solid var(--border,#2a2d3e);border-radius:12px;padding:20px;margin-bottom:20px;width:100%;box-sizing:border-box">
+    <h3 style="margin:0 0 14px;font-size:.95rem;color:var(--text-primary,#e2e8f0)">⏰ 訂單成立時段分析</h3>
+    ${inner}
+  </div>`;
+}
+function setOrderHourMetric(m) {
+  _orderHourMetric = m;
+  const container = document.getElementById('db-order-hours-section');
+  if (container && _dashboardLastData) {
+    // 整段用 outerHTML 換掉，舊的 DOM 節點（含 title tooltip）會一併被瀏覽器捨棄，
+    // 不會有殘留的舊圖表節點或事件監聽器。
+    container.outerHTML = renderDashboardOrderHours(_dashboardLastData.order_hour_analysis, _dashboardLastData.order_period_analysis);
+  }
 }
 
 // ── G. 商品轉換排行 ─────────────────────────────────────────────
@@ -905,8 +1406,10 @@ function renderDashboardProductsTable() {
   if (_dashboardProductSort === 'cart') list.sort((a,b) => b.cart_people - a.cart_people);
   else if (_dashboardProductSort === 'purchase') list.sort((a,b) => b.purchase_people - a.purchase_people);
   else if (_dashboardProductSort === 'abandon') list.sort((a,b) => b.not_purchased_people - a.not_purchased_people);
-  else if (_dashboardProductSort === 'rate_desc') list.sort((a,b) => (b.cart_to_purchase_rate ?? -1) - (a.cart_to_purchase_rate ?? -1));
-  else if (_dashboardProductSort === 'rate_asc') list.sort((a,b) => (a.cart_to_purchase_rate ?? 999) - (b.cart_to_purchase_rate ?? 999));
+  // R54.4／MBV2-HF1-C6.2：轉換率排序改用人數比（metrics_v2.rates.cart_to_buyer_people）；沒有新欄位時退回舊欄位
+  const _cr = (p) => (p.metrics_v2 ? p.metrics_v2.rates.cart_to_buyer_people : p.cart_to_purchase_rate);
+  if (_dashboardProductSort === 'rate_desc') list.sort((a,b) => (_cr(b) ?? -1) - (_cr(a) ?? -1));
+  else if (_dashboardProductSort === 'rate_asc') list.sort((a,b) => (_cr(a) ?? 999) - (_cr(b) ?? 999));
 
   if (!list.length) { el.innerHTML = '<div style="color:var(--text-secondary,#64748b);font-size:.875rem">此區間尚無商品轉換資料</div>'; return; }
 
@@ -919,20 +1422,28 @@ function renderDashboardProductsTable() {
     return '';
   };
 
-  el.innerHTML = `<table style="width:100%;min-width:680px;border-collapse:collapse;font-size:.8rem">
+  // H1.4.5-PRODUCT-EXPOSURE-TO-CART-RATE：internal view_product 的真實語意是「商品卡曝光」
+  // （商品卡進入顧客可見畫面），不是顧客主動點擊查看商品詳情，因此「瀏覽人數」改標「曝光人數」，
+  // 並在「加購人數」後面新增「曝光→加購率」（= 加購不重複人數 ÷ 曝光不重複人數 × 100%，
+  // 直接使用 API 回傳的 view_to_cart_rate，前端不重算）。「加入→成交率」改成較自然的「加購→成交率」。
+  // R54.4／MBV2-HF1-C6.2：人數（人）、訂單（筆）、份數分開；「加購→成交率」改為同一身分口徑的人數比
+  //（加購者中成為購買者的人數 ÷ 加購人數，後端 metrics_v2），不再用「訂單筆數 ÷ 加購人數」（可能 >100%）。
+  const _m = (p) => p.metrics_v2 || null;
+  el.innerHTML = `<table style="width:100%;min-width:900px;border-collapse:collapse;font-size:.8rem">
     <thead><tr style="color:var(--text-secondary,#64748b);font-size:.72rem">
       <th style="text-align:left;padding-bottom:6px">商品</th><th style="text-align:left;padding-bottom:6px">分級</th>
-      <th style="text-align:right;padding-bottom:6px">瀏覽人數</th><th style="text-align:right;padding-bottom:6px">加購人數</th><th style="text-align:right;padding-bottom:6px">加購數量</th>
-      <th style="text-align:right;padding-bottom:6px">成交人數</th><th style="text-align:right;padding-bottom:6px">成交數量</th><th style="text-align:right;padding-bottom:6px">未成交人數</th>
-      <th style="text-align:right;padding-bottom:6px">加入→成交率</th>
+      <th style="text-align:right;padding-bottom:6px">曝光人數</th><th style="text-align:right;padding-bottom:6px">詳情瀏覽（人）</th><th style="text-align:right;padding-bottom:6px">加購人數</th><th style="text-align:right;padding-bottom:6px">曝光→加購率<br><span style="font-weight:400">（人）</span></th><th style="text-align:right;padding-bottom:6px">加購數量</th>
+      <th style="text-align:right;padding-bottom:6px">購買者（人）</th><th style="text-align:right;padding-bottom:6px">有效訂單（筆）</th><th style="text-align:right;padding-bottom:6px">成交數量</th><th style="text-align:right;padding-bottom:6px">未成交人數</th>
+      <th style="text-align:right;padding-bottom:6px">加購→成交率<br><span style="font-weight:400">（人）</span></th>
     </tr></thead>
     <tbody>${list.map(p => `<tr class="db-v3-hover">
       <td style="padding:5px 0">${p.is_delisted ? `已下架商品 #${p.product_id}` : escHtml(p.product_name)}</td>
       <td style="padding:5px 0;font-size:.72rem">${tierBadge(p.product_id)}</td>
-      <td style="text-align:right">${p.view_people}</td><td style="text-align:right">${p.cart_people}</td><td style="text-align:right">${p.cart_qty}</td>
-      <td style="text-align:right">${p.purchase_people}</td><td style="text-align:right">${p.purchase_qty}</td><td style="text-align:right">${p.not_purchased_people}</td>
-      <td style="text-align:right">${_fmtPct(p.cart_to_purchase_rate)}</td>
-    </tr>`).join('')}</tbody></table>`;
+      <td style="text-align:right">${_m(p) ? _m(p).exposure.people : p.view_people}</td><td style="text-align:right">${_m(p) ? _m(p).detail_view.people : '—'}</td><td style="text-align:right">${_m(p) ? _m(p).add_to_cart.people : p.cart_people}</td><td style="text-align:right">${_m(p) ? _fmtPct(_m(p).rates.exposure_to_cart_people) : _fmtPct(p.view_to_cart_rate)}</td><td style="text-align:right">${p.cart_qty}</td>
+      <td style="text-align:right">${_m(p) ? _m(p).buyers.people : '—'}</td><td style="text-align:right"${_m(p) && _m(p).records ? ` title="建立紀錄 ${_m(p).records.count} 筆（不算有效 ${_m(p).records.not_effective} 筆）"` : ''}>${_m(p) ? _m(p).orders.count : p.purchase_people}</td><td style="text-align:right">${_m(p) ? _m(p).purchase_qty : p.purchase_qty}</td><td style="text-align:right">${_m(p) ? Math.max(0, _m(p).add_to_cart.people - _m(p).buyers.carted) : p.not_purchased_people}</td>
+      <td style="text-align:right">${_m(p) ? _fmtPct(_m(p).rates.cart_to_buyer_people) : '—'}</td>
+    </tr>`).join('')}</tbody></table>
+    <div style="font-size:.72rem;color:var(--text-secondary,#64748b);margin-top:6px">人數依同一身分口徑去重（登入前後視為同一人）；訂單以「筆」計，同一人多筆訂單只算 1 位購買者。沒有對應曝光／加購事件的購買不補造事件。曝光→加購率＝曝光過且加購的人 ÷ 曝光人數。購買者、有效訂單與成交數量只計有效成立訂單（已付款、現金待收、待店家確認收款）；待付款、付款未完成、待核對、取消、退款不算成交。</div>`;
 }
 
 // ── H. 付款流程分析 ─────────────────────────────────────────────
@@ -992,16 +1503,19 @@ function _adsSourceTableHtml(rows) {
     <td style="text-align:right">${r.entry || '—'}</td>
     <td style="text-align:right">${r.view_product || '—'}</td>
     <td style="text-align:right">${r.add_to_cart || '—'}</td>
-    <td style="text-align:right">${r.begin_checkout || '—'}</td>
+    <td style="text-align:right">${r.checkout_click || '—'}</td>
     <td style="text-align:right">${r.submit_order || '—'}</td>
     <td style="text-align:right">${r.purchase || '—'}</td>
     <td style="text-align:right">${r.conversion_rate === null || r.conversion_rate === undefined ? '—' : _fmtPct(r.conversion_rate)}</td>
     <td style="text-align:right;color:#10b981">${_nt(r.ad_revenue || 0)}</td>
   </tr>`).join('');
+  // fix18-10-hotfix30-B5-R5.4-G1.6-GA4-H1.4.8（CHECKOUT-ANALYTICS-UNIFICATION）：
+  // 表格只顯示一欄「前往結帳」，讀取 r.checkout_click（權威來源），不再讀取
+  // 已 deprecated 的 r.begin_checkout（避免同一動作被算成兩欄或顯示錯誤事件）。
   return `<div style="overflow-x:auto"><table style="width:100%;min-width:640px;border-collapse:collapse;font-size:.8rem">
     <thead><tr style="color:var(--text-secondary,#64748b);font-size:.7rem">
       <th style="text-align:left">來源</th><th style="text-align:right">進站</th><th style="text-align:right">商品瀏覽</th>
-      <th style="text-align:right">加入購物車</th><th style="text-align:right">開始結帳</th><th style="text-align:right">送出訂單</th>
+      <th style="text-align:right">加入購物車</th><th style="text-align:right">前往結帳</th><th style="text-align:right">送出訂單</th>
       <th style="text-align:right">完成付款</th><th style="text-align:right">進站→付款</th><th style="text-align:right">廣告營收</th>
     </tr></thead><tbody>${body}</tbody></table></div>`;
 }
@@ -1016,16 +1530,18 @@ function _adsCampaignTableHtml(rows) {
     <td style="text-align:right">${r.entry || '—'}</td>
     <td style="text-align:right">${r.view_product || '—'}</td>
     <td style="text-align:right">${r.add_to_cart || '—'}</td>
-    <td style="text-align:right">${r.begin_checkout || '—'}</td>
+    <td style="text-align:right">${r.checkout_click || '—'}</td>
     <td style="text-align:right">${r.submit_order || '—'}</td>
     <td style="text-align:right">${r.purchase || '—'}</td>
     <td style="text-align:right">${r.conversion_rate === null || r.conversion_rate === undefined ? '—' : _fmtPct(r.conversion_rate)}</td>
     <td style="text-align:right;color:#10b981">${_nt(r.ad_revenue || 0)}</td>
   </tr>`).join('');
+  // fix18-10-hotfix30-B5-R5.4-G1.6-GA4-H1.4.8：同上，讀取 r.checkout_click，
+  // 欄位標籤統一顯示「前往結帳」。
   return `<div style="overflow-x:auto"><table style="width:100%;min-width:720px;border-collapse:collapse;font-size:.8rem">
     <thead><tr style="color:var(--text-secondary,#64748b);font-size:.7rem">
       <th style="text-align:left">活動名稱</th><th style="text-align:left">來源</th><th style="text-align:right">進站</th>
-      <th style="text-align:right">商品瀏覽</th><th style="text-align:right">加購</th><th style="text-align:right">開始結帳</th>
+      <th style="text-align:right">商品瀏覽</th><th style="text-align:right">加購</th><th style="text-align:right">前往結帳</th>
       <th style="text-align:right">送出訂單</th><th style="text-align:right">完成付款</th><th style="text-align:right">轉換率</th>
       <th style="text-align:right">廣告營收</th>
     </tr></thead><tbody>${body}</tbody></table></div>`;
@@ -1144,6 +1660,47 @@ function renderDashboardLineCrmHealth(h) {
      ${suggestions ? `<h4 style="margin:14px 0 6px;font-size:.85rem">📋 LINE CRM 建議</h4><ul style="margin:0;padding-left:18px;font-size:.8rem">${suggestions}</ul>` : ''}`);
 }
 
+// fix18-10-hotfix30-B（需求文件第三、四點）：🚦 取餐方式衝突（沿用既有 Dashboard V2
+// 版面元件 _card()/_section()，Dark Theme 沿用既有 CSS 變數，不新增樣式系統）
+function renderDashboardFulfillmentConflicts(fc, recs) {
+  if (!fc || fc.insufficient_data) {
+    return _section('🚦 取餐方式衝突', `<div style="color:var(--text-secondary,#64748b);font-size:.875rem">目前沒有取餐方式衝突資料。</div>`);
+  }
+  const kpis = `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:12px">
+    ${_card('發生衝突', (fc.total_conflicts||0) + ' 次', '', '#f59e0b')}
+    ${_card('受影響購物車', (fc.affected_carts||0) + ' 個', '', '#f59e0b')}
+    ${_card('已成交', (fc.resolved_carts||0) + ' 個', '', '#10b981')}
+    ${_card('未成交', (fc.unresolved_carts||0) + ' 個', '', '#ef4444')}
+    ${_card('衝突後成交率', _fmtPct(fc.conversion_rate), '', '#6366f1')}
+  </div>`;
+  const productRows = (fc.top_products||[]).map((p,i) =>
+    `<tr><td style="padding:5px 0">${i+1}. ${escHtml(p.product_name)}</td>
+      <td style="padding:5px 0;text-align:right">${p.count} 次</td></tr>`
+  ).join('');
+  const reasonRows = (fc.top_reasons||[]).map((r,i) =>
+    `<tr><td style="padding:5px 0">${i+1}. ${escHtml(r.reason)}</td>
+      <td style="padding:5px 0;text-align:right">${r.count} 次</td></tr>`
+  ).join('');
+  const productsBlock = `<h4 style="margin:14px 0 6px;font-size:.85rem">🍱 最常造成衝突商品</h4>` +
+    (productRows ? `<div style="overflow-x:auto"><table style="width:100%;min-width:260px;border-collapse:collapse;font-size:.875rem">
+      <thead><tr style="color:var(--text-secondary,#64748b);font-size:.75rem">
+        <th style="text-align:left;padding-bottom:6px">商品</th>
+        <th style="text-align:right;padding-bottom:6px">次數</th></tr></thead>
+      <tbody>${productRows}</tbody></table></div>`
+      : `<div style="color:var(--text-secondary,#64748b);font-size:.8rem">目前沒有取餐方式衝突資料。</div>`);
+  const reasonsBlock = `<h4 style="margin:14px 0 6px;font-size:.85rem">📋 衝突原因排行</h4>` +
+    (reasonRows ? `<div style="overflow-x:auto"><table style="width:100%;min-width:260px;border-collapse:collapse;font-size:.875rem">
+      <thead><tr style="color:var(--text-secondary,#64748b);font-size:.75rem">
+        <th style="text-align:left;padding-bottom:6px">原因</th>
+        <th style="text-align:right;padding-bottom:6px">次數</th></tr></thead>
+      <tbody>${reasonRows}</tbody></table></div>`
+      : `<div style="color:var(--text-secondary,#64748b);font-size:.8rem">目前沒有取餐方式衝突資料。</div>`);
+  const recsBlock = (recs && recs.length)
+    ? `<h4 style="margin:14px 0 6px;font-size:.85rem">💡 建議</h4><ul style="margin:0;padding-left:18px;font-size:.8rem">${recs.map(r=>`<li style="margin-bottom:4px">${escHtml(r.message)}</li>`).join('')}</ul>`
+    : '';
+  return _section('🚦 取餐方式衝突', kpis + productsBlock + reasonsBlock + recsBlock);
+}
+
 function renderDashboardRepeatCustomers(rc) {
   if (!rc || !rc.identifiable_customers) {
     return _section('🔁 回購分析', '<div style="color:var(--text-secondary,#64748b);font-size:.875rem">此區間尚無可辨識顧客資料（需有電話的已完成訂單）</div>');
@@ -1247,6 +1804,7 @@ function applyFeatureGateUI() {
 
   // LINE 商品管理 nav（v1）
   initLineProductsNav();
+  if (typeof ppaInitNav === 'function') ppaInitNav();
 
   // fix18-05: 優惠券管理（coupon feature gate）
   const couponNavBtn = document.getElementById('nav-btn-coupons');
@@ -1281,8 +1839,239 @@ function applyFeatureGateUI() {
 
 // ── LINE 點餐入口 Tab 渲染 ─────────────────────────────────
 function loadLineEntryPage() {
+  renderLineOrderPageModeCard();
+  renderPopupPickupToggleCard();
   renderLineOrderEntry();
   renderShippingEntry();
+}
+
+// ══════════════════════════════════════════════════════════════════
+// H1.4.11｜LINE 點餐頁模式設定（需求文件四）
+// 放在「LINE 點餐入口」頁籤、LINE 點餐網址卡片上方，管「入口／點餐頁呈現方式」，
+// 不放在「LINE 營業」（那裡管的是營業開關/時間/預訂，兩者分工，見需求文件四）。
+// 沿用既有 settings 的 loadSettings()/PUT /api/settings 架構，不新增第二套設定
+// 系統；儲存後不改變 LINE 點餐網址或 QR Code（renderLineOrderEntry() 完全獨立）。
+// ══════════════════════════════════════════════════════════════════
+const LINE_ORDER_PAGE_MODES = [
+  {
+    value: 'combined_checkout',
+    title: '合併點餐｜結帳時選擇',
+    desc: '外帶與外送共用商品頁，商品頁可查看兩種服務狀態，顧客於結帳時正式選擇取餐方式。',
+  },
+  {
+    value: 'fulfillment_switcher',
+    title: '取餐切換｜商品頁先選擇',
+    desc: '商品頁可直接切換外送或外帶，選擇結果會帶入結帳，結帳前仍可更改。',
+  },
+];
+
+async function renderLineOrderPageModeCard() {
+  const container = document.getElementById('lineEntryModeContent');
+  if (!container) return;
+  await loadSettings().catch(() => {});
+  const hasLine = hasFeature('line_order');
+  if (!hasLine) {
+    container.innerHTML = '<p style="color:var(--text-secondary,#64748b);font-size:.875rem">需先啟用 LINE 點餐功能才能設定點餐頁模式。</p>';
+    return;
+  }
+  // 既有店家沒有此設定值時，前端顯示同樣以 'combined_checkout' 為 fallback，
+  // 與 GET /api/line-orders/shop（routes/line-orders.js）給顧客端的 fallback 一致。
+  const current = settings.line_order_page_mode === 'fulfillment_switcher' ? 'fulfillment_switcher' : 'combined_checkout';
+  container.innerHTML = `
+    <p class="settings-hint" style="margin-top:-4px;margin-bottom:14px">兩種模式的商品頁都會顯示外送／外帶雙圖塊，差異只在圖塊的操作意義（詳見下方說明）。切換模式不會改變 LINE 點餐網址或 QR Code。</p>
+    <div id="lineOrderPageModeCards" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;margin-bottom:14px">
+      ${LINE_ORDER_PAGE_MODES.map(m => `
+        <label class="lopm-card${m.value === current ? ' lopm-active' : ''}" data-mode="${m.value}"
+          style="display:block;cursor:pointer;padding:14px;border-radius:10px;border:2px solid ${m.value === current ? 'var(--g,#06C755)' : 'var(--bd,#e2e8f0)'};background:${m.value === current ? 'rgba(6,199,85,.08)' : 'rgba(0,0,0,.15)'};transition:.15s">
+          <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px">
+            <input type="radio" name="lineOrderPageMode" value="${m.value}" ${m.value === current ? 'checked' : ''} onchange="onLineOrderPageModeCardChange(this)">
+            <strong style="font-size:.9rem">${m.title}</strong>
+          </div>
+          <div style="font-size:.8rem;color:var(--text-secondary,#64748b);line-height:1.5">${m.desc}</div>
+        </label>
+      `).join('')}
+    </div>
+    <div style="display:flex;align-items:center;gap:10px">
+      <button class="btn-primary" id="lopmSaveBtn" onclick="saveLineOrderPageMode()">💾 儲存設定</button>
+      <span id="lopmCurrentLabel" style="font-size:.8rem;color:var(--text-secondary,#64748b)">目前已儲存：${LINE_ORDER_PAGE_MODES.find(m => m.value === current).title}</span>
+    </div>
+    <div id="lineOrderAddModeBox" style="margin-top:22px;padding-top:16px;border-top:1px dashed var(--bd,#e2e8f0)">載入中...</div>`;
+  renderLineOrderAddModeBox();
+}
+
+// ══════════════════════════════════════════════════════════════════
+// R54.4／MBV2-HF1-C6.2：商品加購方式（獨立設定 line_order_add_mode；不混入上方頁面模式列舉）
+//   - 按店別儲存（settings 表 store_id+key；沿用 PUT /api/settings 與既有權限）
+//   - 讀取失敗：不顯示可儲存的選項（避免把預設值誤存回去）；沒有設定鍵：顯示相容預設「快速點餐」
+//   - 本設定只影響一般 LINE 外帶／外送商品列表；宅配、快閃不受影響；不改變 LINE 點餐網址或 QR Code
+// ══════════════════════════════════════════════════════════════════
+const LINE_ORDER_ADD_MODES = [
+  { value: 'quick_add', title: '快速點餐', desc: '商品卡「＋」直接加入購物車（有本人補貨登記時，一次補足尚待購買的份數）。' },
+  { value: 'detail_first', title: '先看商品再加購（建議）', desc: '商品卡「＋」、圖片或名稱都先開啟商品照片／詳情，顧客選好份數後按「加入購物車 N 份」才加入。' },
+];
+async function renderLineOrderAddModeBox() {
+  const box = document.getElementById('lineOrderAddModeBox');
+  if (!box) return;
+  let stored = null, loadOk = false;
+  try {
+    const res = await apiFetch('/api/settings');
+    const json = await res.json();
+    if (json && json.success && json.data) { loadOk = true; stored = json.data.line_order_add_mode; settings = json.data; }
+  } catch (e) { loadOk = false; }
+  if (!document.getElementById('lineOrderAddModeBox')) return;
+  if (!loadOk) {
+    box.innerHTML = `<h4 style="margin:0 0 8px">🛒 商品加購方式</h4>
+      <p id="loamLoadError" style="color:var(--danger,#ef4444);font-size:.85rem">目前無法讀取此設定。顧客頁面會沿用相容預設「快速點餐」。請重新整理後再修改，避免誤存。</p>
+      <button class="btn-secondary" onclick="renderLineOrderAddModeBox()">重新讀取</button>`;
+    return;
+  }
+  const current = stored === 'detail_first' ? 'detail_first' : 'quick_add';
+  const isDefault = !(stored === 'detail_first' || stored === 'quick_add');
+  box.innerHTML = `<h4 style="margin:0 0 6px">🛒 商品加購方式</h4>
+    <p class="settings-hint" style="margin:0 0 12px">與上方「LINE 點餐頁模式」分開設定，只影響一般 LINE 外帶／外送商品列表（不影響冷藏宅配、快閃取餐），不會改變 LINE 點餐網址或 QR Code。</p>
+    <div id="lineOrderAddModeCards" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;margin-bottom:12px">
+      ${LINE_ORDER_ADD_MODES.map(m => `
+        <label class="loam-card" data-mode="${m.value}" style="display:block;cursor:pointer;padding:14px;border-radius:10px;border:2px solid ${m.value === current ? 'var(--g,#06C755)' : 'var(--bd,#e2e8f0)'};background:${m.value === current ? 'rgba(6,199,85,.08)' : 'rgba(0,0,0,.15)'}">
+          <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px">
+            <input type="radio" name="lineOrderAddMode" value="${m.value}" ${m.value === current ? 'checked' : ''}>
+            <strong style="font-size:.9rem">${m.title}</strong>
+          </div>
+          <div style="font-size:.8rem;color:var(--text-secondary,#64748b);line-height:1.5">${m.desc}</div>
+        </label>`).join('')}
+    </div>
+    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+      <button class="btn-primary" id="loamSaveBtn" onclick="saveLineOrderAddMode()">💾 儲存加購方式</button>
+      <span id="loamCurrentLabel" style="font-size:.8rem;color:var(--text-secondary,#64748b)">目前已儲存：${LINE_ORDER_ADD_MODES.find(m => m.value === current).title.replace('（建議）', '')}${isDefault ? '（尚未設定，沿用相容預設）' : ''}</span>
+      <span id="loamResult" role="status" style="font-size:.8rem"></span>
+    </div>`;
+}
+async function saveLineOrderAddMode() {
+  const checked = document.querySelector('input[name="lineOrderAddMode"]:checked');
+  if (!checked) return;
+  const btn = document.getElementById('loamSaveBtn');
+  const out = document.getElementById('loamResult');
+  if (btn) { btn.disabled = true; btn.textContent = '儲存中...'; }
+  if (out) { out.textContent = ''; out.style.color = ''; }
+  try {
+    const res = await apiFetch('/api/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ line_order_add_mode: checked.value }) });
+    const json = await res.json().catch(() => ({}));
+    if (json && json.success) {
+      settings = json.data || settings;
+      showToast('商品加購方式已儲存', 'success');
+      await renderLineOrderAddModeBox();
+      const o2 = document.getElementById('loamResult'); if (o2) { o2.textContent = '✅ 已儲存'; o2.style.color = 'var(--success,#10b981)'; }
+    } else {
+      const msg = (json && json.message) || '儲存失敗';
+      showToast(msg, 'error');
+      if (out) { out.textContent = '❌ ' + msg + '（設定未變更）'; out.style.color = 'var(--danger,#ef4444)'; }
+    }
+  } catch (e) {
+    showToast('網路錯誤，儲存失敗', 'error');
+    if (out) { out.textContent = '❌ 網路錯誤，設定未變更'; out.style.color = 'var(--danger,#ef4444)'; }
+  } finally {
+    const b2 = document.getElementById('loamSaveBtn');
+    if (b2) { b2.disabled = false; b2.textContent = '💾 儲存加購方式'; }
+  }
+}
+
+function onLineOrderPageModeCardChange(radioEl) {
+  document.querySelectorAll('#lineOrderPageModeCards .lopm-card').forEach(card => {
+    const isSel = card.getAttribute('data-mode') === radioEl.value;
+    card.style.borderColor = isSel ? 'var(--g,#06C755)' : 'var(--bd,#e2e8f0)';
+    card.style.background = isSel ? 'rgba(6,199,85,.08)' : 'rgba(0,0,0,.15)';
+    card.classList.toggle('lopm-active', isSel);
+  });
+}
+
+async function saveLineOrderPageMode() {
+  const checked = document.querySelector('input[name="lineOrderPageMode"]:checked');
+  if (!checked) return;
+  const mode = checked.value;
+  const btn = document.getElementById('lopmSaveBtn');
+  if (btn) { btn.disabled = true; btn.textContent = '儲存中...'; }
+  try {
+    const res = await apiFetch('/api/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ line_order_page_mode: mode }),
+    });
+    const json = await res.json();
+    if (json.success) {
+      settings = json.data;
+      showToast('LINE 點餐頁模式已儲存', 'success');
+      renderLineOrderPageModeCard();
+    } else {
+      showToast(json.message || '儲存失敗', 'error');
+    }
+  } catch (e) {
+    showToast('網路錯誤，儲存失敗', 'error');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '💾 儲存設定'; }
+  }
+}
+
+// ── 🚐 快閃取餐總開關（H1.4.12 Phase 3C：補上 Phase 2 已存在但沒有 UI 的
+//    popup_pickup_enabled 控制項，讓「前往開啟」按鈕有真正的目的地）─────
+async function renderPopupPickupToggleCard() {
+  const container = document.getElementById('ppaEnabledContent');
+  if (!container) return;
+  await loadSettings().catch(() => {});
+  const hasLine = typeof hasFeature === 'function' && hasFeature('line_order');
+  if (!hasLine) {
+    container.innerHTML = '<p style="color:var(--text-secondary,#64748b);font-size:.875rem">需先啟用 LINE 點餐功能才能設定快閃取餐總開關。</p>';
+    return;
+  }
+  const enabled = settings.popup_pickup_enabled === '1' || settings.popup_pickup_enabled === 1 || settings.popup_pickup_enabled === true;
+  container.innerHTML = '';
+  const statusLine = document.createElement('p');
+  statusLine.className = 'settings-hint';
+  statusLine.style.cssText = 'margin-top:-4px;margin-bottom:12px';
+  statusLine.textContent = '目前狀態：' + (enabled ? '已開啟' : '已關閉') + '。關閉後所有快閃公開入口及結帳將不可使用，既有活動／地點／場次資料不會刪除。';
+  container.appendChild(statusLine);
+  const btn = document.createElement('button');
+  btn.className = enabled ? 'btn-secondary' : 'btn-primary';
+  btn.id = 'ppaEnabledToggleBtn';
+  btn.textContent = enabled ? '關閉快閃取餐' : '開啟快閃取餐';
+  btn.addEventListener('click', () => savePopupPickupEnabled(!enabled));
+  container.appendChild(btn);
+}
+
+let _ppaEnabledSaving = false;
+async function savePopupPickupEnabled(nextValue) {
+  if (_ppaEnabledSaving) return;
+  const confirmMsg = nextValue
+    ? '確定要開啟快閃取餐嗎？開啟後顧客可透過公開連結下單。'
+    : '確定要關閉快閃取餐嗎？關閉後所有快閃公開入口及結帳將不可使用，既有資料不會刪除。';
+  if (!confirm(confirmMsg)) return;
+  const btn = document.getElementById('ppaEnabledToggleBtn');
+  _ppaEnabledSaving = true;
+  if (btn) { btn.disabled = true; btn.textContent = '儲存中...'; }
+  try {
+    const res = await apiFetch('/api/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ popup_pickup_enabled: nextValue }),
+    });
+    const json = await res.json();
+    if (!json.success) {
+      showToast(json.message || '儲存失敗', 'error');
+      renderPopupPickupToggleCard(); // 失敗時 settings 未變動，重新渲染＝回復原本顯示狀態
+      return;
+    }
+    // 儲存後以伺服器回傳的最新資料（等同 fresh fetch）更新畫面，不只改前端顯示
+    settings = json.data;
+    showToast(nextValue ? '快閃取餐已開啟' : '快閃取餐已關閉', 'success');
+    renderPopupPickupToggleCard();
+    if (typeof ppaInit === 'function' && document.getElementById('page-popup_pickup') && document.getElementById('page-popup_pickup').classList.contains('active')) {
+      ppaInit();
+    }
+  } catch (e) {
+    showToast('網路錯誤，儲存失敗', 'error');
+    renderPopupPickupToggleCard();
+  } finally {
+    _ppaEnabledSaving = false;
+    if (btn) { btn.disabled = false; }
+  }
 }
 
 function renderLineOrderEntry() {
@@ -1793,6 +2582,8 @@ function initDateRange() {
 let _invRefreshInterval = null;
 
 function showPage(name) {
+  // R54.4／MBV2-HF1-C5.1：離開營運分析中心時，使補貨通知成效的進行中查詢失效（晚到的回應不寫入）
+  if (name !== 'analytics_v2' && typeof av2RsInvalidate === 'function') { try { av2RsInvalidate('leave'); } catch (e) {} }
   // fix18-05: coupon feature gate — 攔截未授權的 coupons 頁面切換
   if (name === 'coupons') {
     const f = window.currentFeatures || {};
@@ -1878,6 +2669,7 @@ function showPage(name) {
   // 7. 各頁資料載入
   if (name === 'orders')        loadCurrentOrderTab();
   if (name === 'products')      loadProductsPage();
+  if (name !== 'line_products' && typeof pdAutoLeave === 'function') pdAutoLeave(); // R54.4／MBV2-HF1-C4.2：離開 LINE 商品管理頁即停止補貨登記自動更新
   if (name === 'line_products') loadLineProductsPage();
   if (name === 'line_preorders') { initLinePreordersPage(); }
   if (name === 'coupons')      loadCouponsPage();   // fix18-05
@@ -1886,6 +2678,8 @@ function showPage(name) {
   if (name === 'inventory')  loadInventoryPage();
   if (name === 'reports')    loadReportsPage();
   if (name === 'analytics_v2' && typeof loadAnalyticsV2Page === 'function') loadAnalyticsV2Page(); // fix18-10-hotfix24-A
+  if (name === 'popup_pickup' && typeof ppaInit === 'function') ppaInit();
+  if (name !== 'popup_pickup' && typeof ppaCleanup === 'function') ppaCleanup();
   // 舊版內嵌 AI 行銷中心（#page-ai_marketing）已於 V3 移除，
   // 入口統一改為 openAIMarketingCenter() 開啟獨立 Workspace（/ai-marketing/）。
 }
@@ -1983,6 +2777,9 @@ function switchSettingsTab(tab) {
   if (tab === 'line_members_list') { initLineMemberFilterListeners(); loadLineMembersList(true); } // fix18-10-hotfix23-E / hotfix26-C
   if (tab === 'line_analytics') { initLineAnalyticsListeners(); loadLineAnalyticsOverview(); } // fix18-10-hotfix26-E
   if (tab === 'line_integration') loadLineIntegrationCenter(); // fix18-10-hotfix27
+  if (tab === 'geo_map')          { if (typeof geoMapSettingsInit === 'function') geoMapSettingsInit(); } // fix18-10-hotfix30-B5-R5.2-B3
+  if (tab === 'ga4_realtime')     { if (typeof geoGa4SettingsInit === 'function') geoGa4SettingsInit(); } // fix18-10-hotfix30-B5-R5.4-G1.5-B2a
+  if (tab === 'migration')        { if (typeof mbv2Init === 'function') mbv2Init(); } // R54.4-MBV2
 }
 
 // ===== 設定 =====
@@ -2125,6 +2922,44 @@ const LINE_MEMBER_GATE_KEYS = [
   'line_member_title', 'line_member_description', 'line_member_friend_button_text',
   'line_member_login_button_text', 'line_member_skip_button_text',
 ];
+// H1.4.10 Phase 2：friend_entry／friend_checkout 是柔性、免登入的加好友引導，
+// 與 checkout／entry（強制 LINE 登入 Gate）語意完全不同（需求文件三／四）。
+// 選到 friend mode 時：顯示柔性引導說明、弱化「要求加入官方帳號」（那是舊
+// Gate 專用設定，不影響 friend mode），並在 Auto Identify 已開啟時額外提示
+// 兩者是獨立機制。純 UI 顯示邏輯，不影響任何欄位是否送出／儲存。
+function updateLineMemberGateModeUI() {
+  const modeEl = document.getElementById('set-line_member_gate_mode');
+  const mode = modeEl ? modeEl.value : 'disabled';
+  const isSoftFriendMode = mode === 'friend_entry' || mode === 'friend_checkout';
+  // H1.4.10 REQUIRED LINE FRIEND GATE 新增：required 模式與柔性引導模式一樣
+  // 不使用「要求加入官方帳號」這個舊 checkout/entry 專用設定，UI 提示沿用
+  // 同一段文字（isFriendMode 涵蓋兩種免登入 friend 模式，柔性＋required）。
+  const isRequiredFriendMode = mode === 'friend_entry_required' || mode === 'friend_checkout_required';
+  const isFriendMode = isSoftFriendMode || isRequiredFriendMode;
+  const friendHint = document.getElementById('lmgFriendModeHint');
+  if (friendHint) friendHint.style.display = isSoftFriendMode ? 'block' : 'none';
+  const friendRequiredHint = document.getElementById('lmgFriendRequiredModeHint');
+  if (friendRequiredHint) friendRequiredHint.style.display = isRequiredFriendMode ? 'block' : 'none';
+  const requireFriendNote = document.getElementById('lmgRequireFriendFriendModeNote');
+  if (requireFriendNote) requireFriendNote.style.display = isFriendMode ? 'block' : 'none';
+  const requireFriendEl = document.getElementById('set-line_member_require_friend');
+  // 只是弱化（disable），不刪除、不清空既有值——避免切回 checkout/entry 時
+  // 店家原本的設定被意外抹除。
+  if (requireFriendEl) requireFriendEl.disabled = isFriendMode;
+  // H1.4.10 REQUIRED LINE FRIEND GATE 新增：required 模式固定不可略過，
+  // disable「允許略過」checkbox 並顯示說明，避免店家誤以為勾掉它能讓
+  // required 模式變成可略過（後端／前端本身也已忽略這個 mode 下的
+  // allow_skip 值，這裡只是同步 UI，不是唯一防線）。同樣只 disable，不清值。
+  const allowSkipEl = document.getElementById('set-line_member_allow_skip');
+  if (allowSkipEl) allowSkipEl.disabled = isRequiredFriendMode;
+  const allowSkipRequiredNote = document.getElementById('lmgAllowSkipRequiredModeNote');
+  if (allowSkipRequiredNote) allowSkipRequiredNote.style.display = isRequiredFriendMode ? 'block' : 'none';
+  const autoIdentifyHint = document.getElementById('lmgAutoIdentifyHint');
+  if (autoIdentifyHint) {
+    const autoIdentifyOn = settings && settings.line_member_auto_identify_enabled === '1';
+    autoIdentifyHint.style.display = autoIdentifyOn ? 'block' : 'none';
+  }
+}
 async function loadLineMemberGateSettings() {
   await loadSettings();
   const enEl = document.getElementById('set-line_member_gate_enabled');
@@ -2143,6 +2978,8 @@ async function loadLineMemberGateSettings() {
     if (el) el.value = settings[k] || '';
   });
   updateLineMemberTestUrlHint();
+  updateLineMemberGateModeUI();
+  loadCartRecoverySettings();
   // fix18-10-hotfix25：登入成功返回網址改由系統自動判斷，這裡只顯示預設
   // fallback 網址供店家參考，不再提供可編輯欄位。
   const fbEl = document.getElementById('lmgFallbackReturnUrlHint');
@@ -2159,6 +2996,213 @@ function updateLineMemberTestUrlHint() {
   const sid = (window.currentStore && window.currentStore.store_id) || (JSON.parse(localStorage.getItem('pos_store_info')||'{}').store_id) || '';
   hint.textContent = sid ? `測試網址：/line-order.html?store_id=${sid}&member_gate_test=1` : '尚未取得 store_id';
 }
+
+// H1.4.10 Phase 4B：購物車找回設定卡。沿用既有 settings API（loadSettings/
+// PUT /api/settings），不新增第二套 settings backend。
+const CART_RECOVERY_DELAY_DEFAULTS = { cart: 60, checkout: 30, payment: 15 };
+function updateCartRecoverySettingsUI() {
+  const masterEl = document.getElementById('set-cart_recovery_enabled');
+  const lineEl = document.getElementById('set-cart_recovery_line_enabled');
+  const lineHint = document.getElementById('cartRecoveryLineDisabledHint');
+  const masterOn = !!(masterEl && masterEl.checked);
+  if (lineEl) lineEl.disabled = !masterOn;
+  if (lineHint) lineHint.style.display = masterOn ? 'none' : 'block';
+}
+async function loadCartRecoverySettings() {
+  // settings 已經由 loadLineMemberGateSettings() 呼叫 loadSettings() 載入過，
+  // 這裡直接讀同一份 module 層級 settings 物件，不重複打 API。
+  const masterEl = document.getElementById('set-cart_recovery_enabled');
+  if (masterEl) masterEl.checked = settings.cart_recovery_enabled === '1';
+  const lineEl = document.getElementById('set-cart_recovery_line_enabled');
+  if (lineEl) lineEl.checked = settings.cart_recovery_line_enabled === '1';
+  const cartDelayEl = document.getElementById('set-cart_recovery_cart_delay_minutes');
+  if (cartDelayEl) cartDelayEl.value = settings.cart_recovery_cart_delay_minutes || CART_RECOVERY_DELAY_DEFAULTS.cart;
+  const checkoutDelayEl = document.getElementById('set-cart_recovery_checkout_delay_minutes');
+  if (checkoutDelayEl) checkoutDelayEl.value = settings.cart_recovery_checkout_delay_minutes || CART_RECOVERY_DELAY_DEFAULTS.checkout;
+  const paymentDelayEl = document.getElementById('set-cart_recovery_payment_delay_minutes');
+  if (paymentDelayEl) paymentDelayEl.value = settings.cart_recovery_payment_delay_minutes || CART_RECOVERY_DELAY_DEFAULTS.payment;
+  const maxAttemptsEl = document.getElementById('set-cart_recovery_max_attempts');
+  if (maxAttemptsEl) maxAttemptsEl.value = settings.cart_recovery_max_attempts || 1;
+  updateCartRecoverySettingsUI();
+  // LINE Messaging 只顯示 boolean readiness（是否有設定 line_channel_token），
+  // 絕不把 token 值、前幾碼、後幾碼回填到畫面或印到 console。
+  const statusEl = document.getElementById('cartRecoveryLineStatus');
+  if (statusEl) {
+    const hasToken = !!(settings.line_channel_token && String(settings.line_channel_token).trim());
+    statusEl.textContent = hasToken ? '已設定' : '未設定';
+    statusEl.style.color = hasToken ? '#06C755' : '#999';
+  }
+  // H1.4.10 Phase 4C：n8n 設定載入。secret 一律不回填明文（GET /api/settings
+  // 已經在後端 redact 成 cart_recovery_n8n_secret_set 布林值）。
+  const n8nEnabledEl = document.getElementById('set-cart_recovery_n8n_enabled');
+  if (n8nEnabledEl) n8nEnabledEl.checked = settings.cart_recovery_n8n_enabled === '1';
+  const n8nUrlEl = document.getElementById('set-cart_recovery_n8n_webhook_url');
+  if (n8nUrlEl) n8nUrlEl.value = settings.cart_recovery_n8n_webhook_url || '';
+  const n8nSecretEl = document.getElementById('set-cart_recovery_n8n_secret');
+  if (n8nSecretEl) n8nSecretEl.value = ''; // 絕不回填，留空代表「保留原設定」
+  const n8nSecretStatusEl = document.getElementById('cartRecoveryN8nSecretStatus');
+  if (n8nSecretStatusEl) {
+    const hasSecret = !!settings.cart_recovery_n8n_secret_set;
+    n8nSecretStatusEl.textContent = hasSecret ? '已設定' : '未設定';
+    n8nSecretStatusEl.style.color = hasSecret ? '#06C755' : '#999';
+  }
+}
+// H1.4.10 Phase 4C：由 server 產生高熵 secret，只有這次 rotate 呼叫回傳明文
+// 一次給店家複製到 n8n，之後 loadCartRecoverySettings() 永遠只顯示布林狀態。
+// H1.4.10 Phase 4D：直接顯示後端 GET /overview 算好的真實數字，前端不重新
+// 計算/估算任何欄位（付款以外階段的 revenue 是 null 就直接顯示「無法計算」，
+// 不用任何前端公式去填補）。
+async function loadCartRecoveryDashboard() {
+  const panel = document.getElementById('cartRecoveryDashboardPanel');
+  if (!panel) return;
+  panel.textContent = '載入中…';
+  try {
+    const res = await apiFetch('/api/cart-recovery-dashboard/overview?days=30');
+    const json = await res.json();
+    if (!json.success) { panel.textContent = '載入失敗，請稍後再試'; return; }
+    const d = json.data;
+    const stageLabel = { cart_abandoned: '購物車未結帳', checkout_abandoned: '結帳未送出', payment_abandoned: 'LINE Pay 未完成付款' };
+    const rows = ['cart_abandoned', 'checkout_abandoned', 'payment_abandoned'].map((stage) => {
+      const f = d.funnel[stage];
+      const r = d.reminder_stats[stage];
+      const rev = d.recovered_revenue[stage];
+      const revText = rev.total === null ? '無法計算' : ('NT$' + rev.total.toLocaleString());
+      const rateText = r.conversion_rate_of_resolved === null ? '—' : (r.conversion_rate_of_resolved + '%（' + r.converted_count + '/' + r.resolved_count + '）');
+      const ttrText = r.avg_minutes_to_recovery === null ? '—' : (r.avg_minutes_to_recovery + ' 分鐘');
+      return `<tr>
+        <td style="padding:4px 8px">${stageLabel[stage] || stage}</td>
+        <td style="padding:4px 8px;text-align:right">${f.sent || 0}</td>
+        <td style="padding:4px 8px;text-align:right">${f.converted || 0}</td>
+        <td style="padding:4px 8px;text-align:right">${rateText}</td>
+        <td style="padding:4px 8px;text-align:right">${ttrText}</td>
+        <td style="padding:4px 8px;text-align:right">${revText}</td>
+      </tr>`;
+    }).join('');
+    panel.innerHTML = `
+      <table style="width:100%;border-collapse:collapse;font-size:13px">
+        <thead><tr style="border-bottom:2px solid #ddd">
+          <th style="padding:4px 8px;text-align:left">階段</th>
+          <th style="padding:4px 8px;text-align:right">已送提醒</th>
+          <th style="padding:4px 8px;text-align:right">已成交</th>
+          <th style="padding:4px 8px;text-align:right">成交率</th>
+          <th style="padding:4px 8px;text-align:right">平均追回時間</th>
+          <th style="padding:4px 8px;text-align:right">追回營收</th>
+        </tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+      <p style="margin:8px 0 0;font-size:12px;color:#999">統計區間：最近 ${d.range_days} 天。「成交率」只計算已有最終結果的提醒（不含還在等待中的）。「追回營收」目前只有付款階段可靠計算，其餘階段顯示「無法計算」是誠實限制，不是資料遺失。</p>
+    `;
+  } catch (e) {
+    panel.textContent = '載入失敗，請稍後再試';
+  }
+}
+
+async function rotateCartRecoveryN8nSecret() {
+  try {
+    const res = await apiFetch('/api/cart-recovery/orchestration/secret/rotate', { method: 'POST' });
+    const json = await res.json();
+    if (json.success && json.secret) {
+      // hotfix30-FRIEND-SECRET-UX：rotate 成功後改用一次性 Modal 顯示明文
+      // （見 showCartRecoverySecretOnce()），不再依靠 #set-cart_recovery_n8n_secret
+      // 這個 password input 做 rotate 後複製——那個欄位只保留「手動輸入」用途，
+      // rotate 完全不碰它。
+      showCartRecoverySecretOnce(json.secret);
+      await loadCartRecoverySettings();
+    } else {
+      toast(json.message || '產生失敗，請稍後再試');
+    }
+  } catch (e) { toast('產生失敗，請稍後再試'); }
+}
+
+// H1.4.10 hotfix30-FRIEND-SECRET-UX：Recovery n8n Shared Secret 一次性顯示／
+// 複製。這個明文只活在這個模組內的 oneTimeSecret 變數與 modal 的 input.value
+// 裡，絕不寫入 localStorage／sessionStorage／cookie／analytics／console。
+// 關閉 Modal（closeCartRecoverySecretModal）會清空兩者，reload 後也無法再
+// 讀回（GET /api/settings 只回 cart_recovery_n8n_secret_set 布林值）。
+let oneTimeSecret = null;
+function showCartRecoverySecretOnce(secret) {
+  oneTimeSecret = secret;
+  const input = document.getElementById('cartRecoverySecretOneTimeValue');
+  if (input) input.value = secret;
+  const statusEl = document.getElementById('cartRecoverySecretCopyStatus');
+  if (statusEl) statusEl.textContent = '';
+  showModal18('cartRecoverySecretModal'); // 沿用既有 Modal open/close 共用 helper
+}
+function closeCartRecoverySecretModal() {
+  hideModal18('cartRecoverySecretModal');
+  const input = document.getElementById('cartRecoverySecretOneTimeValue');
+  if (input) input.value = '';
+  const statusEl = document.getElementById('cartRecoverySecretCopyStatus');
+  if (statusEl) statusEl.textContent = '';
+  oneTimeSecret = null;
+}
+async function copyCartRecoverySecretOnce() {
+  const input = document.getElementById('cartRecoverySecretOneTimeValue');
+  const secret = oneTimeSecret || (input && input.value) || '';
+  const statusEl = document.getElementById('cartRecoverySecretCopyStatus');
+  if (!secret) return;
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(secret);
+      if (statusEl) statusEl.textContent = '已複製到剪貼簿';
+      return;
+    }
+    throw new Error('clipboard_api_unavailable');
+  } catch (e) {
+    // fallback：input.select() + document.execCommand('copy')
+    try {
+      if (input) {
+        input.select();
+        document.execCommand('copy');
+        if (statusEl) statusEl.textContent = '已複製到剪貼簿';
+        return;
+      }
+    } catch (e2) { /* 複製失敗不阻擋關閉/其他操作 */ }
+    if (statusEl) statusEl.textContent = '複製失敗，請手動選取複製';
+  }
+}
+
+async function saveCartRecoverySettings() {
+  const clamp = (v, min, max, fallback) => {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.max(min, Math.min(max, Math.trunc(n)));
+  };
+  const masterEl = document.getElementById('set-cart_recovery_enabled');
+  const lineEl = document.getElementById('set-cart_recovery_line_enabled');
+  const cartDelayEl = document.getElementById('set-cart_recovery_cart_delay_minutes');
+  const checkoutDelayEl = document.getElementById('set-cart_recovery_checkout_delay_minutes');
+  const paymentDelayEl = document.getElementById('set-cart_recovery_payment_delay_minutes');
+  const maxAttemptsEl = document.getElementById('set-cart_recovery_max_attempts');
+  // 需求文件八：Delay 5～1440 分鐘，max attempts 1～3——與 backend
+  // utils/cartRecovery.js 的 fallback 邏輯一致（backend 對超出範圍或非數字
+  // 一律 fallback 回預設值），這裡在送出前先做同一組限制，UI／backend 不得
+  // 各自維持不同上下限。
+  const payload = {
+    cart_recovery_enabled: masterEl && masterEl.checked ? '1' : '0',
+    cart_recovery_line_enabled: lineEl && lineEl.checked ? '1' : '0',
+    cart_recovery_cart_delay_minutes: String(clamp(cartDelayEl && cartDelayEl.value, 5, 1440, CART_RECOVERY_DELAY_DEFAULTS.cart)),
+    cart_recovery_checkout_delay_minutes: String(clamp(checkoutDelayEl && checkoutDelayEl.value, 5, 1440, CART_RECOVERY_DELAY_DEFAULTS.checkout)),
+    cart_recovery_payment_delay_minutes: String(clamp(paymentDelayEl && paymentDelayEl.value, 5, 1440, CART_RECOVERY_DELAY_DEFAULTS.payment)),
+    cart_recovery_max_attempts: String(clamp(maxAttemptsEl && maxAttemptsEl.value, 1, 3, 1)),
+  };
+  // H1.4.10 Phase 4C：n8n 設定一併儲存。secret 欄位留空時完全不放進
+  // payload（不是放空字串）——雙重保險：即使 backend 的空字串保留邏輯
+  // （routes/settings.js）改了，前端這裡也不會主動送出會清空 secret 的請求。
+  const n8nEnabledEl = document.getElementById('set-cart_recovery_n8n_enabled');
+  const n8nUrlEl = document.getElementById('set-cart_recovery_n8n_webhook_url');
+  const n8nSecretEl = document.getElementById('set-cart_recovery_n8n_secret');
+  if (n8nEnabledEl) payload.cart_recovery_n8n_enabled = n8nEnabledEl.checked ? '1' : '0';
+  if (n8nUrlEl) payload.cart_recovery_n8n_webhook_url = n8nUrlEl.value.trim();
+  if (n8nSecretEl && n8nSecretEl.value.trim()) payload.cart_recovery_n8n_secret = n8nSecretEl.value.trim();
+  try {
+    const res = await apiFetch('/api/settings', { method: 'PUT', body: JSON.stringify(payload) });
+    const json = await res.json();
+    if (json.success) { toast('購物車找回設定已儲存'); await loadCartRecoverySettings(); }
+    else { toast(json.message || '儲存失敗'); }
+  } catch (e) { toast('儲存失敗，請稍後再試'); }
+}
+
 function _lineMemberTestUrl() {
   const sid = (window.currentStore && window.currentStore.store_id) || (JSON.parse(localStorage.getItem('pos_store_info')||'{}').store_id) || '';
   return `${location.origin}/line-order.html?store_id=${encodeURIComponent(sid)}&member_gate_test=1`;
@@ -4190,7 +5234,112 @@ async function loadOrders(modeFilter) {
     const filteredOrders = applyDiscountFilter(orders, currentDiscountFilter);
     renderOrdersTable(filteredOrders);
     renderStatCards(stats, orders);
+    try { loadLinePayReview(); } catch (e) {}
   } catch { showToast('訂單載入失敗', 'error'); }
+}
+
+// ── R54.4／MBV2-HF1-C5.2：LINE Pay 付款待核對 ─────────────────────────────
+// 付款結果不明（回應遺失、重複交易代碼、本機保存失敗）、付款後已取消（待退款）、重複付款、待補齊的本機紀錄。
+// 「核對」只做官方唯讀查詢，不發起 Confirm、不退款；權限：店家 JWT＋付款 API 功能（與付款設定相同）。
+const LP_REVIEW_REASON = {
+  confirm_no_response: '確認付款時沒有收到回應', confirm_unparseable: '確認付款的回應無法解析', local_commit_failed: '金流已付款，本機保存失敗',
+  pre_confirm_save_failed: '送出確認前保存失敗', merchant_changed: 'LINE Pay 商家設定已更換', paid_after_cancel_needs_refund: '付款完成時訂單已取消，需退款',
+  double_payment_needs_refund: '同一訂單重複付款，需退款', upgrade_confirming_unknown: '升級前付款確認中斷', upgrade_failed_unverified: '升級前標記失敗，未經查詢核對',
+  imported_pending: '搬家匯入的待核對付款', imported_history: '搬家匯入的歷史付款',
+  c53_quarantine: '升級前標記為失敗／未付款，但仍可能已付款（已隔離待核對）', legacy_unverified: '舊版付款，處理階段不明（只做唯讀核對）',
+  confirm_response_incomplete: '確認付款回應資料不完整', confirm_response_mismatch: '確認付款回應資料不符',
+  // C5.4：快閃付款
+  confirm_network: '確認付款時沒有收到回應（網路／逾時）', confirm_incomplete: '確認付款回應資料不完整或不符', interrupted: '送出確認後程序中斷',
+  paid_after_close_needs_refund: '付款完成時訂單已取消或逾時，需退款', c54_quarantine: '升級前標記為失敗，但仍可能已付款（已隔離待核對）',
+  c54_legacy_expired_unverified: '升級前逾時，未經查詢核對（可唯讀核對）', legacy_unverified_timeout: '舊版付款逾時，處理階段不明（只做唯讀核對）',
+};
+function _lpReasonText(r) {
+  const s = String(r || ''); const k = Object.keys(LP_REVIEW_REASON).find((x) => s.startsWith(x));
+  if (k) return LP_REVIEW_REASON[k];
+  if (s.startsWith('confirm_code_')) return '確認付款回傳代碼 ' + s.slice(13).split('|')[0] + '（結果不明）';
+  if (s.startsWith('inquiry_')) return '查詢核對：' + s.slice(8);
+  return s || '待核對';
+}
+let _lpReviewBusy = false;
+// R54.4／MBV2-HF1-C5.4：伺服器統一付款顯示狀態（payment_display）的後台徽章；沒有時（舊 API 回應）退回原本的付款欄位判斷
+const _C54_PAY_COLORS = { success: '#27AE60', danger: '#E74C3C', warning: '#f59e0b', info: '#2980B9', muted: '#64748b' };
+function c54PayBadge(o, opts) {
+  const d = o && o.payment_display;
+  if (!d || !d.label) return '';
+  const small = !opts || opts.small !== false;
+  const bg = _C54_PAY_COLORS[d.tone] || '#2980B9';
+  return `<span class="c54-pay-badge" data-pay-state="${escHtml(d.state)}" style="font-size:${small ? 10 : 12}px;background:${bg};color:#fff;padding:1px 5px;border-radius:4px">${escHtml(d.label)}</span>` + c542EstBadge(d, small);
+}
+// R54.4／MBV2-HF1-C5.4.2：快閃訂單成立狀態（伺服器 payment_display.establishment_label；與顧客端同一判定）。一般訂單沒有此欄位，不顯示。
+function c542EstBadge(d, small) {
+  if (!d || typeof d.establishment_label !== 'string' || !d.establishment_label) return '';
+  const bg = d.established === true ? '#27AE60' : (d.established === false ? '#64748b' : '#f59e0b');
+  return ` <span class="c542-est-badge" data-establishment="${escHtml(d.establishment || '')}" style="font-size:${small ? 10 : 12}px;border:1px solid ${bg};color:${bg};padding:0 5px;border-radius:4px;white-space:nowrap">訂單：${escHtml(d.establishment_label)}</span>`;
+}
+// 商品行金額：伺服器保存的行小計（合法數字）→ 保存單價×數量 → 金額資料不足（不讀商品現價、不以 truthy 判斷誤判 0 元）
+function c54LineAmount(i) {
+  if (!i || typeof i !== 'object') return null;
+  if (typeof i.line_subtotal === 'number' && Number.isFinite(i.line_subtotal)) return i.line_subtotal;
+  const ok = (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0;
+  if (ok(i.subtotal)) return i.subtotal;
+  const q = Number(i.qty);
+  if (ok(i.price) && Number.isFinite(q) && q > 0) return Math.round(i.price * q * 100) / 100;
+  return null;
+}
+function c54LineAmountText(i) { const v = c54LineAmount(i); return v === null ? '金額資料不足' : '$' + v; }
+async function loadLinePayReview() {
+  const el = document.getElementById('lpReviewPanel'); if (!el) return;
+  try {
+    const res = await apiFetch('/api/linepay-admin/review');
+    if (!res || !res.ok) { el.style.display = 'none'; return; }
+    const j = await res.json();
+    const d = (j && j.data) || { attempts: [], side_effects_pending: [] };
+    // C5.4：快閃 LINE Pay 待核對併入同一面板（標示「快閃」）；只做唯讀核對
+    const pp = Array.isArray(d.popup_attempts) ? d.popup_attempts : [];
+    d.attempts = (d.attempts || []).concat(pp.map((a) => ({ ...a, attempt_uuid: '', popup_attempt_id: a.attempt_id, order_number: '［快閃］' + (a.order_number || ''),
+      review_reason: a.legacy_unverified ? 'c54_legacy_expired_unverified' : a.review_reason })));
+    if (!d.attempts.length && !d.side_effects_pending.length) { el.style.display = 'none'; el.innerHTML = ''; return; }
+    const st = { confirm_pending: '確認中', review: '待核對', paid_duplicate: '重複付款', paid_cancelled: '已付款・訂單已取消', imported_history: '匯入歷史' };
+    el.innerHTML = `<div style="border:1px solid #f59e0b;border-radius:8px;padding:10px 12px;margin:8px 0;background:rgba(245,158,11,0.08)">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+        <b style="color:#f59e0b">⚠️ LINE Pay 付款待核對（${d.attempts.length}${d.side_effects_pending.length ? '，待補齊紀錄 ' + d.side_effects_pending.length : ''}）</b>
+        <button class="btn-secondary" id="lpReconcileBtn" onclick="runLinePayReconcile()">🔎 向 LINE Pay 查詢核對（唯讀）</button></div>
+      <div style="font-size:12px;color:var(--text-muted,#94a3b8);margin:4px 0">核對只查詢付款結果，不會重新扣款或退款。結果確認前請勿請顧客重複付款。</div>
+      ${d.attempts.some((a) => a.blocks_repay) ? '<div style="font-size:12px;color:#ef4444;margin:4px 0">待核對的付款：目前無法確認付款結果，請勿重新付款。查無交易或等待一段時間，都不代表顧客未付款；這筆付款不能手動標記為未付款，請以 LINE Pay 商家後台與唯讀核對結果處理。</div>' : ''}
+      <table style="width:100%;font-size:12px"><tbody>${d.attempts.map((a) => `<tr data-attempt="${escHtml(a.attempt_uuid)}" data-popup-attempt="${escHtml(a.popup_attempt_id || '')}">
+        <td>${escHtml(a.order_number || '')}</td><td>NT$${Number(a.amount || 0)}</td><td>${escHtml(st[a.status] || a.status)}</td>
+        <td>${escHtml(_lpReasonText(a.review_reason))}${a.last_inquiry_result ? '<br><span style="color:#94a3b8">最近查詢：' + escHtml(a.last_inquiry_result) + '</span>' : ''}${a.needs_manual ? '<br><span style="color:#ef4444">需人工核對</span>' : ''}</td>
+        <td>${a.order_status === 'cancelled' || a.order_record_status === 'void' ? '訂單已取消' : ''}${a.refund_status === 'pending_refund' ? '・待退款' : ''}</td>
+        <td>${a.blocks_repay ? '<span style="color:#ef4444">目前無法確認付款結果，請勿重新付款</span>' : ''}${a.popup_attempt_id ? `<br><button class="btn-secondary" style="font-size:11px;padding:2px 6px" onclick="runPopupPayReconcile('${escHtml(a.popup_attempt_id)}')">唯讀核對此筆</button>` : ''}</td></tr>`).join('')}</tbody></table></div>`;
+    el.style.display = '';
+  } catch (e) { el.style.display = 'none'; }
+}
+async function runLinePayReconcile() {
+  if (_lpReviewBusy) return; _lpReviewBusy = true;
+  const btn = document.getElementById('lpReconcileBtn'); if (btn) btn.disabled = true;
+  try {
+    const res = await apiFetch('/api/linepay-admin/reconcile', { method: 'POST', body: JSON.stringify({ limit: 10 }) });
+    const j = res ? await res.json().catch(() => ({})) : {};
+    if (res && res.ok && j.success) showToast(`核對完成：恢復 ${j.data.recovered}、已付款取消 ${j.data.paid_cancelled}、仍待核對 ${j.data.still_review}`, 'success');
+    else showToast((j && j.message) || '核對失敗，請稍後再試', 'error');
+  } catch (e) { showToast('核對失敗，請稍後再試', 'error'); }
+  finally { _lpReviewBusy = false; if (btn) btn.disabled = false; loadLinePayReview(); }
+}
+// C5.4：快閃付款單筆唯讀核對（不送 Confirm、不退款）
+async function runPopupPayReconcile(id) {
+  if (_lpReviewBusy) return; _lpReviewBusy = true;
+  try {
+    const res = await apiFetch('/api/linepay-admin/reconcile', { method: 'POST', body: JSON.stringify({ popup_attempt_id: id }) });
+    const j = res ? await res.json().catch(() => ({})) : {};
+    if (res && res.ok && j.success) showToast(`核對完成：恢復 ${j.data.recovered}、已付款取消 ${j.data.paid_cancelled}、仍待核對 ${j.data.still_review}`, 'success');
+    else showToast((j && j.message) || '核對失敗，請稍後再試', 'error');
+  } catch (e) { showToast('核對失敗，請稍後再試', 'error'); }
+  finally { _lpReviewBusy = false; loadLinePayReview(); }
+}
+// C5.3：已停用「標記未付款」（後端同樣拒絕）。保留函式名稱以免舊的快取頁面呼叫時出錯。
+function markLinePayUnpaid() {
+  showToast('目前無法確認付款結果，請勿重新付款。待核對付款不能手動標記為未付款。', 'error');
+  loadLinePayReview();
 }
 
 async function loadDeliveryReport() {
@@ -4438,6 +5587,7 @@ function renderOrderRecShippingTable(orders) {
     const status = o.shipping_status || 'pending';
     const statusColor = SHIP_STATUS_COLOR[status] || '#888';
     const payStatus = o.payment_status || (o.payment_method === 'cash' ? 'paid' : 'pending');
+    const payStatusText = o.payment_display && o.payment_display.label ? o.payment_display.label : (payStatusLabel[payStatus] || payStatus); // C5.4
     const txnId = o.linepay_transaction_id || o.platform_order_no || '—';
     return `<tr>
       <td><span class="order-num">${escHtml(o.order_number)}</span></td>
@@ -4447,7 +5597,7 @@ function renderOrderRecShippingTable(orders) {
       <td style="font-size:12px;max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escHtml(itemsTxt)}">${escHtml(itemsTxt||'—')}</td>
       <td style="font-family:monospace;font-weight:700;color:#f5a623">$${Number(o.total||0)}</td>
       <td style="font-size:12px">${payLabel[o.payment_method] || escHtml(o.payment_method||'')}</td>
-      <td style="font-size:12px">${payStatusLabel[payStatus] || escHtml(payStatus)}</td>
+      <td style="font-size:12px" data-pay-state="${escHtml((o.payment_display && o.payment_display.state) || '')}">${escHtml(payStatusText)}</td>
       <td style="font-size:11px;font-family:monospace">${escHtml(txnId)}</td>
       <td style="font-size:12px">${escHtml(o.carrier_name || o.shipping_carrier_name || '—')}</td>
       <td style="font-size:12px;font-family:monospace">${escHtml(o.tracking_number || '—')}</td>
@@ -5290,7 +6440,7 @@ function renderOrdersTable(orders) {
           const groupName = isGroupLabelEnabled() ? getAnalysisGroupName(i.name) : null;
           return `${i.name}×${i.qty}` + (groupName ? `<br><span style="font-size:10px;color:#818cf8;background:rgba(99,102,241,0.12);border-radius:3px;padding:0 4px">📊 ${escHtml(groupName)}</span>` : '');
         }).join('<br><span style="color:var(--border,#334155)">─</span><br>')}</td>
-        <td style="font-size:12px">${payLabel[o.payment_method]||o.payment_method}${o.payment_method==='linepay'?
+        <td style="font-size:12px">${payLabel[o.payment_method]||o.payment_method}${o.payment_display?'<br>'+c54PayBadge(o)+(o.payment_status==='paid'&&o.payment_confirm_source==='manual'?'<br><span style="font-size:10px;background:#27AE60;color:#fff;padding:1px 5px;border-radius:4px">現場確認已收</span>':''):o.payment_method==='linepay'?
             (o.payment_status==='paid'&&o.payment_confirm_source==='manual'?'<br><span style="font-size:10px;background:#27AE60;color:#fff;padding:1px 5px;border-radius:4px">現場確認已收</span>':
              o.payment_status==='paid'?'<br><span style="font-size:10px;background:#27AE60;color:#fff;padding:1px 5px;border-radius:4px">已付款</span>':
              o.payment_status==='failed'?'<br><span style="font-size:10px;background:#E74C3C;color:#fff;padding:1px 5px;border-radius:4px">付款失敗</span>':
@@ -5456,6 +6606,50 @@ async function changeDeliveryStatus(orderId, newStatus) {
   } catch { showToast('網路錯誤', 'error'); }
 }
 
+// ── C3：訂單詳情頁「距離級距滿額免運」metadata 顯示 ──────────────────────
+// delivery_fee_meta 是 JSON 字串（見 routes/line-orders.js 送單時寫入），舊訂單
+// 沒有這個欄位或格式壞掉時一律安全 fallback，不可讓整個訂單詳情頁報錯。
+function parseDeliveryFeeMeta(value) {
+  if (!value) return null;
+  if (typeof value === 'object') return value;
+  try { return JSON.parse(value); } catch { return null; }
+}
+
+function _deliveryFeeMetaModeLabel(mode) {
+  const map = { legacy: '沿用全店設定', none: '不優惠', full: '滿額全免', fixed: '滿額固定折抵' };
+  return map[mode] || '沿用全店設定';
+}
+
+// 組出訂單詳情頁「距離／命中級距／原始外送費／滿額門檻／優惠模式／滿額折抵／最終外送費」
+// 明細；有 metadata 就顯示完整明細（最終外送費只顯示一次，不與舊版簡單行重複），
+// 沒有 metadata（舊訂單）則 fallback 回既有「距離 X km ｜ 外送費 NT$Y」單行顯示。
+function buildDeliveryFeeMetaHtml(o) {
+  const meta = parseDeliveryFeeMeta(o.delivery_fee_meta);
+  const distKm = Number(o.delivery_distance_km) || 0;
+  if (meta) {
+    const lines = [];
+    const metaDistKm = (meta.distance_km != null && meta.distance_km !== '') ? Number(meta.distance_km) : distKm;
+    if (metaDistKm > 0) lines.push(`配送距離：${metaDistKm} km`);
+    if (meta.matched_max_km != null && meta.matched_max_km !== '' && Number(meta.matched_max_km) > 0) {
+      lines.push(`命中級距：≤ ${Number(meta.matched_max_km)} km`);
+    }
+    if (meta.raw_fee != null && meta.raw_fee !== '') lines.push(`原始外送費：NT$${Math.round(Number(meta.raw_fee) || 0)}`);
+    const threshold = meta.free_threshold != null ? Number(meta.free_threshold) : 0;
+    if (threshold > 0) lines.push(`滿額門檻：NT$${Math.round(threshold)}`);
+    lines.push(`優惠模式：${_deliveryFeeMetaModeLabel(meta.free_rule_type || meta.mode)}`);
+    const discount = meta.delivery_discount != null ? Number(meta.delivery_discount) : (meta.discount != null ? Number(meta.discount) : 0);
+    if (discount > 0) lines.push(`滿額折抵：-NT$${Math.round(discount)}`);
+    const finalFee = meta.final_fee != null ? Number(meta.final_fee) : Number(o.delivery_fee || 0);
+    lines.push(`最終外送費：NT$${Math.round(finalFee)}`);
+    return `<div style="color:#94a3b8;font-size:12px;line-height:1.7">${lines.join('<br>')}</div>`;
+  }
+  // 舊訂單沒有 metadata：維持既有簡單顯示，不報錯、不新增假資料
+  if (distKm > 0) {
+    return `<div style="color:#94a3b8;font-size:12px">距離：${distKm} km ｜ 外送費：NT$${o.delivery_fee || 0}</div>`;
+  }
+  return '';
+}
+
 async function showOrderDetail(orderId) {
   try {
     const [orderRes, logsRes] = await Promise.all([
@@ -5536,7 +6730,7 @@ async function showOrderDetail(orderId) {
         <div style="background:#0f1f2f;border:1px solid #334155;border-radius:6px;padding:8px 12px;margin-bottom:12px;font-size:13px">
           <div>📍 外送地址：${escHtml(o.delivery_address)}</div>
           ${o.delivery_address_note ? `<div style="color:#94a3b8;font-size:12px">備註：${escHtml(o.delivery_address_note)}</div>` : ''}
-          ${Number(o.delivery_distance_km)>0 ? `<div style="color:#94a3b8;font-size:12px">距離：${o.delivery_distance_km} km ｜ 外送費：NT$${o.delivery_fee||0}</div>` : ''}
+          ${buildDeliveryFeeMetaHtml(o)}
           ${o.delivery_maps_url ? `<div><a href="${escHtml(o.delivery_maps_url)}" target="_blank" rel="noopener" style="color:#60a5fa">🧭 開啟導航</a></div>` : ''}
         </div>` : ''}
         <div class="receipt-body" style="margin:0;padding:0;border-bottom:1px dashed #333;padding-bottom:12px;margin-bottom:12px">
@@ -5544,11 +6738,11 @@ async function showOrderDetail(orderId) {
             <div class="receipt-item">
               <span class="receipt-item-name">${escHtml(i.name)}</span>
               <span class="receipt-item-qty">x${i.qty}</span>
-              <span class="receipt-item-price">$${i.subtotal}</span>
+              <span class="receipt-item-price">${escHtml(c54LineAmountText(i))}</span>
             </div>`).join('')}
         </div>
         <div style="display:flex;justify-content:space-between;font-size:14px;margin-bottom:6px;color:#999">
-          <span>付款方式</span><span>${payLabel[o.payment_method]||o.payment_method}</span>
+          <span>付款方式</span><span>${payLabel[o.payment_method]||o.payment_method}${o.payment_display?' '+c54PayBadge(o):''}</span>
         </div>
         ${o.customer_name||o.customer_phone ? `
         <div style="display:flex;justify-content:space-between;font-size:14px;margin-bottom:6px;color:#999">
@@ -5648,11 +6842,19 @@ function renderProductsTable(products) {
     const saleBadge   = { sold_out_today:'<span class="order-status status-modified" style="margin-left:4px;display:inline-block;font-size:11px">今日完售</span>',
         paused:'<span class="order-status status-void" style="margin-left:4px;display:inline-block;font-size:11px">暫停販售</span>',
         sold_out_indefinitely:'<span class="order-status status-void" style="margin-left:4px;display:inline-block;font-size:11px">長期下架</span>' }[saleStatus] || '';
+    // fix18-10-hotfix30-B 第五點：LINE 點餐販售模式膠囊（外帶＋外送／僅外帶／僅外送），
+    // 只影響 line-order.html 的顯示邏輯，與冷藏宅配設定無關，這裡只是唯讀顯示，不做篩選。
+    const _lineTo = p.line_takeout_enabled  != null ? Number(p.line_takeout_enabled)  : 1;
+    const _lineDl = p.line_delivery_enabled != null ? Number(p.line_delivery_enabled) : 1;
+    const modeBadge = (_lineTo && _lineDl)
+      ? '<span class="order-status status-completed" style="margin-left:4px;display:inline-block;font-size:11px">外帶＋外送</span>'
+      : (_lineTo ? '<span class="order-status status-modified" style="margin-left:4px;display:inline-block;font-size:11px">僅外帶</span>'
+        : (_lineDl ? '<span class="order-status status-modified" style="margin-left:4px;display:inline-block;font-size:11px">僅外送</span>' : ''));
     return `
       <tr>
         <td style="text-align:center"><input type="checkbox" class="product-row-check" data-product-id="${p.id}" onchange="updateProductsSelectedCount()"></td>
         <td>${thumbHtml}</td>
-        <td style="font-weight:600">${escHtml(p.name)}${invBadge}${lineBadge}${saleBadge}</td>
+        <td style="font-weight:600">${escHtml(p.name)}${invBadge}${lineBadge}${saleBadge}${modeBadge}</td>
         <td>${catEmoji[p.category] || ''} ${p.category}</td>
         <td style="font-family:monospace;color:#f5a623;font-weight:700">$${p.price}</td>
         <td><span class="status-badge ${p.enabled ? 'status-on' : 'status-off'}">${p.enabled ? '販售中' : '已停用'}</span></td>
@@ -5869,6 +7071,11 @@ async function openLineSettingsModal(id) {
     document.getElementById('linePromo').checked       = !!Number(p.line_promo);
     document.getElementById('lineSoldOut').checked     = !!Number(p.line_sold_out);
     document.getElementById('lineAutoRestore').checked = p.auto_restore_next_day != null ? !!Number(p.auto_restore_next_day) : true;
+    // fix18-10-hotfix30-B 第二點：LINE 點餐販售模式，零設定時預設皆勾選（與資料庫預設 1/1 一致）
+    document.getElementById('lineTakeoutEnabled').checked  = p.line_takeout_enabled  != null ? !!Number(p.line_takeout_enabled)  : true;
+    document.getElementById('lineDeliveryEnabled').checked = p.line_delivery_enabled != null ? !!Number(p.line_delivery_enabled) : true;
+    const _lineModeWarn = document.getElementById('lineModeWarning');
+    if (_lineModeWarn) _lineModeWarn.style.display = 'none';
 
     // ── LINE 可售份數（v1）────────────────────────────
     const qEnabled = !!Number(p.line_quota_enabled);
@@ -5878,16 +7085,21 @@ async function openLineSettingsModal(id) {
     const qSold    = Number(p.line_quota_sold     || 0);
     const qLow     = Number(p.line_quota_low_threshold  || 2);
     const qHigh    = Number(p.line_quota_high_threshold || 10);
-    const qStart   = p.line_sell_start || '';
-    const qEnd     = p.line_sell_end   || '';
     const setQV = (id, v) => { const el=document.getElementById(id); if(el) el.value=v; };
     setQV('lineQuotaDaily',          qDaily);
     setQV('lineQuotaSold',           qSold);
     setQV('lineQuotaLowThreshold',   qLow);
     setQV('lineQuotaHighThreshold',  qHigh);
-    setQV('lineSellStart',           qStart);
-    setQV('lineSellEnd',             qEnd);
     if (qEnabled) updateLineQuotaStatusBar(qDaily, qSold, qLow, qHigh);
+
+    // fix18-10-hotfix30-C1-回退（回退指令第二節）：商品只保留一組共同販售時段，
+    // 使用與商品總表相同的共用 helper _lpmEffectiveSaleWindow()，不在 Modal 另寫
+    // 一套不同的解析邏輯。解析規則：優先用 line_sell_start/line_sell_end；若共同
+    // 欄位皆空，僅在舊版外帶/外送欄位兩者完全相同時才 fallback，兩者不同一律視為
+    // 未設定，不可自行挑選其中一組。
+    const effectiveWindow = _lpmEffectiveSaleWindow(p);
+    setQV('lineSellStart', effectiveWindow.start || '');
+    setQV('lineSellEnd',   effectiveWindow.end   || '');
 
     // ── LINE 顯示分類（客人端）設定 ──
     // 邏輯：優先用 line_category_id；若未設定，預設帶入 category_id（第一次設定時自動帶）
@@ -5970,6 +7182,17 @@ function closeLineSettingsModal() {
   if (shipModal) shipModal.classList.remove('open');
 }
 
+// 回退指令第四節：Modal「取消設定（重置）」——只清空畫面欄位，不直接呼叫 API。
+// 使用者仍需按下「💾 儲存 LINE 設定」才會正式寫入 line_sell_start/line_sell_end = ''
+// （後端正規化為 null，見 routes/products.js normalizeOptionalTime()）。
+function resetLineSellWindow() {
+  const s = document.getElementById('lineSellStart');
+  const e = document.getElementById('lineSellEnd');
+  if (s) s.value = '';
+  if (e) e.value = '';
+  showToast('已清空販售時段，請記得按「💾 儲存 LINE 設定」才會生效', 'success');
+}
+
 async function saveLineSettings() {
   const id          = document.getElementById('lineSettingsProductId').value;
   const show_on_line       = document.getElementById('lineShowOnLine').checked ? 1 : 0;
@@ -5985,6 +7208,17 @@ async function saveLineSettings() {
   const line_promo         = document.getElementById('linePromo').checked ? 1 : 0;
   const line_sold_out      = document.getElementById('lineSoldOut').checked ? 1 : 0;
   const auto_restore_next_day = document.getElementById('lineAutoRestore').checked ? 1 : 0;
+  // fix18-10-hotfix30-B 第二點：LINE 點餐販售模式（外帶/外送），前端先擋一次，
+  // 後端 PATCH /:id/line-settings 仍會再驗證一次（不得只信任前端）。
+  const line_takeout_enabled  = document.getElementById('lineTakeoutEnabled').checked  ? 1 : 0;
+  const line_delivery_enabled = document.getElementById('lineDeliveryEnabled').checked ? 1 : 0;
+  const _lineModeWarnEl = document.getElementById('lineModeWarning');
+  if (!line_takeout_enabled && !line_delivery_enabled) {
+    if (_lineModeWarnEl) _lineModeWarnEl.style.display = 'block';
+    showToast('LINE 點餐商品至少必須啟用外帶或外送其中一種販售方式。', 'error');
+    return;
+  }
+  if (_lineModeWarnEl) _lineModeWarnEl.style.display = 'none';
   // LINE 可售份數欄位不在這裡宣告，直接在 body 裡讀取
 
   try {
@@ -5995,13 +7229,19 @@ async function saveLineSettings() {
         show_on_line, sale_status, line_name, line_price, line_spec,
         line_description, line_image_url, line_category_id,
         line_hot, line_promo, line_sold_out, auto_restore_next_day,
+        line_takeout_enabled, line_delivery_enabled,
         // LINE 可售份數（v1）
         line_quota_enabled:        document.getElementById('lineQuotaEnabled')?.value === '1' ? 1 : 0,
         line_quota_daily:          Number(document.getElementById('lineQuotaDaily')?.value   || 0),
         line_quota_low_threshold:  Number(document.getElementById('lineQuotaLowThreshold')?.value  || 2),
         line_quota_high_threshold: Number(document.getElementById('lineQuotaHighThreshold')?.value || 10),
-        line_sell_start:           document.getElementById('lineSellStart')?.value || '',
-        line_sell_end:             document.getElementById('lineSellEnd')?.value   || '',
+        // fix18-10-hotfix30-C1-回退（回退指令第三節）：商品只保留一組共同販售時段，
+        // Modal 儲存時只寫入 line_sell_start/line_sell_end，不再從 Modal 寫入
+        // line_takeout_sell_*／line_delivery_sell_*（舊版雙時段欄位保留在資料庫中
+        // 供相容讀取，見 _lpmEffectiveSaleWindow()，本次儲存動作不會主動同步覆蓋
+        // 這四個欄位）。空字串交由後端正規化為「不限販售時間」。
+        line_sell_start: document.getElementById('lineSellStart')?.value || '',
+        line_sell_end:   document.getElementById('lineSellEnd')?.value   || '',
       })
     });
     const json = await res.json();
@@ -6013,26 +7253,161 @@ async function saveLineSettings() {
     showToast('LINE 設定已儲存', 'success');
     closeLineSettingsModal();
     loadProductsPage();
+    // R54.4／MBV2-HF1-C1：從 LINE 商品管理頁開啟設定時，儲存後立即刷新目前分頁
+    // （販售狀態／上架／份數），不需手動重新整理。
+    if (_isLineProductsPageActive()) loadLineProductsPage();
   } catch(e) { showToast('網路錯誤', 'error'); }
 }
 
 // ===== 📦 冷藏宅配商品設定 Modal（fix18-10-hotfix20：從 LINE 上架設定 Modal 移出，獨立管理）=====
 // 供「LINE 商品管理 → 冷藏宅配商品」分頁使用，也可從 POS 商品管理列表快速開啟。
+//
+// SHIPPING_IMAGE_UPLOAD：宅配圖片來源
+//   - 資料語意不變：shipping_image_url 空值＝「沿用商品管理圖片」（顧客頁動態讀 p.image，不複製主圖）；非空＝宅配專用圖片。
+//     宅配 API 仍是 p.shipping_image_url || p.image（不回退 LINE 外帶／外送的 line_image_url）。
+//   - 只在「儲存宅配設定」時寫入；取消／關閉不變更商品設定。上傳沿用通用 POST /api/uploads/image（登入、格式、大小限制不變），
+//     上傳成功只放進本次編輯的草稿；恢復沿用只清空 shipping_image_url，不刪任何圖片檔（主圖或其他地方可能仍在使用）。
+//   - 每次開啟／關閉都換一個編輯序號（_shipEdit.seq）：商品讀取、上傳、儲存的晚到回應必須仍屬於同一次編輯、同一店別、同一商品，
+//     否則丟棄，不會寫進另一個商品或同商品重開後的新畫面。
+let _shipEdit = { seq: 0, productId: null, storeId: '', source: 'inherit', mainImage: '', savedCustom: '', uploading: false, uploadTok: 0, saving: false, loaded: false };
+function _shipCurrentStoreId() {
+  try {
+    const info = JSON.parse(localStorage.getItem('pos_store_info') || '{}');
+    return String((window.currentStore && window.currentStore.store_id) || info.store_id || '');
+  } catch (e) { return String((window.currentStore && window.currentStore.store_id) || ''); }
+}
+function _shipEditValid(seq, productId) {
+  return seq === _shipEdit.seq && String(productId) === String(_shipEdit.productId) && _shipEdit.storeId === _shipCurrentStoreId()
+    && !!document.getElementById('shippingProductModal')?.classList.contains('open');
+}
+function _shipImgHint(text, kind) {
+  const el = document.getElementById('shipImgHint'); if (!el) return;
+  el.textContent = text || ''; el.style.display = text ? 'block' : 'none';
+  el.style.color = kind === 'error' ? '#f87171' : (kind === 'ok' ? '#4ade80' : 'var(--text-secondary,#64748b)'); // 後台為深色主題
+  el.dataset.kind = kind || '';
+}
+// 草稿網址是否可作為圖片來源（http(s)://、站內 /…、data:image/）；空白＝沒有來源
+function _shipImgUrlUsable(u) { return /^(https?:\/\/\S+|\/[^\s/]\S*|data:image\/[a-z+.-]+;base64,)/i.test(String(u || '').trim()); }
+function _shipImgDraftUrl() { return (document.getElementById('shipImageUrl')?.value || '').trim(); }
+function shipImgRender() {
+  const src = _shipEdit.source;
+  const inh = document.getElementById('shipImgSrcInherit'), cus = document.getElementById('shipImgSrcCustom');
+  if (inh) inh.checked = src === 'inherit';
+  if (cus) cus.checked = src === 'custom';
+  const panel = document.getElementById('shipImgCustomPanel'); if (panel) panel.style.display = src === 'custom' ? 'block' : 'none';
+  const restore = document.getElementById('shipImgRestoreBtn'); if (restore) restore.style.display = src === 'custom' ? 'inline-block' : 'none';
+  const pick = document.getElementById('shipImgPickBtn');
+  const draft = _shipImgDraftUrl();
+  if (pick) { pick.disabled = _shipEdit.uploading; pick.textContent = _shipEdit.uploading ? '⏳ 上傳中…' : (draft ? '📤 替換圖片' : '📤 選擇圖片上傳'); }
+  const rm = document.getElementById('shipImgRemoveBtn'); if (rm) rm.disabled = _shipEdit.uploading || !draft;
+  const saveBtn = document.getElementById('shipSaveBtn'); if (saveBtn) saveBtn.disabled = _shipEdit.uploading || _shipEdit.saving || !_shipEdit.loaded;
+  const label = document.getElementById('shipImgSourceLabel'), note = document.getElementById('shipImgSourceNote');
+  let previewSrc = '', lbl = '', nt = '';
+  if (src === 'inherit') {
+    previewSrc = _shipEdit.mainImage;
+    lbl = '目前預覽：商品管理圖片';
+    nt = previewSrc ? '宅配頁跟隨「商品管理」的主圖；之後主圖更換，宅配頁會一起更新。' : '商品管理尚未設定圖片，宅配頁會顯示預設圖示（📦）。';
+  } else {
+    previewSrc = draft; // 既有舊值即使格式特殊也照原樣預覽（無法載入時顯示提示），不清除
+    lbl = '目前預覽：宅配專用圖片';
+    nt = previewSrc ? '只用於冷藏宅配頁；不影響 POS、LINE 外帶／外送與商品管理圖片。' : '尚未設定宅配專用圖片：請上傳或貼上網址，或改回「沿用商品管理圖片」。';
+  }
+  if (label) { label.textContent = lbl; label.dataset.source = src; }
+  if (note) note.textContent = nt;
+  const img = document.getElementById('shipImgPreview'), ph = document.getElementById('shipImgNoImage');
+  if (img) {
+    img.onerror = null;
+    if (previewSrc) {
+      if (img.getAttribute('src') !== previewSrc) img.setAttribute('src', previewSrc);
+      img.style.display = 'block'; if (ph) ph.style.display = 'none';
+      img.onerror = () => { img.style.display = 'none'; if (ph) { ph.style.display = 'block'; ph.innerHTML = '⚠️<br>無法載入'; } };
+    } else {
+      img.removeAttribute('src'); img.style.display = 'none';
+      if (ph) { ph.style.display = 'block'; ph.innerHTML = '📦<br>無圖片'; }
+    }
+  }
+}
+function shipImgSetSource(src) {
+  if (_shipEdit.uploading && src === 'inherit') { shipImgRender(); _shipImgHint('圖片上傳中，請稍候再切換。', 'error'); return; }
+  _shipEdit.source = src === 'custom' ? 'custom' : 'inherit';
+  if (_shipEdit.source === 'custom' && !_shipImgDraftUrl()) _shipImgHint('請上傳圖片或貼上圖片網址。', 'info');
+  else _shipImgHint('', '');
+  shipImgRender();
+}
+function shipImgOnUrlInput() { if (_shipEdit.source === 'custom') { _shipImgHint('', ''); shipImgRender(); } }
+function shipImgPick() {
+  if (_shipEdit.uploading || !_shipEdit.loaded) return;
+  const inp = document.getElementById('shipImgFile'); if (!inp) return;
+  inp.value = ''; // 同一檔案可重複選
+  inp.click();
+}
+function shipImgRemoveCustom() {
+  if (_shipEdit.uploading) return;
+  const u = document.getElementById('shipImageUrl'); if (u) u.value = '';
+  _shipImgHint('已移除專用圖片（尚未儲存）。請重新上傳、貼上網址，或改回沿用商品管理圖片。', 'info');
+  shipImgRender();
+}
+function shipImgRestoreInherit() {
+  if (_shipEdit.uploading) { _shipImgHint('圖片上傳中，請稍候。', 'error'); return; }
+  const u = document.getElementById('shipImageUrl'); if (u) u.value = '';
+  _shipEdit.source = 'inherit';
+  _shipImgHint('已改回沿用商品管理圖片（按「儲存宅配設定」後生效；不會刪除任何圖片檔）。', 'info');
+  shipImgRender();
+}
+const _SHIP_IMG_TYPES = ['image/png', 'image/jpeg', 'image/jpg', 'image/webp', 'image/gif'];
+const _SHIP_IMG_MAX = 4 * 1024 * 1024; // 與 routes/uploads.js MAX_BYTES 相同
+function shipImgUploadFile(inputEl) {
+  const file = inputEl && inputEl.files && inputEl.files[0];
+  if (inputEl) inputEl.value = ''; // 讀到檔案後即重置，同一檔案可再次選擇
+  if (!file || _shipEdit.uploading || !_shipEdit.loaded) return;
+  if (!_SHIP_IMG_TYPES.includes(String(file.type).toLowerCase())) { _shipImgHint('不支援的圖片格式，請使用 PNG、JPG、WebP 或 GIF。原設定未變更。', 'error'); return; }
+  if (file.size > _SHIP_IMG_MAX) { _shipImgHint(`圖片檔案過大（${(file.size / 1048576).toFixed(1)}MB，上限 4MB）。原設定未變更。`, 'error'); return; }
+  const seq = _shipEdit.seq, pid = _shipEdit.productId, tok = ++_shipEdit.uploadTok;
+  const still = () => tok === _shipEdit.uploadTok && _shipEditValid(seq, pid);
+  _shipEdit.uploading = true; _shipImgHint('上傳中…', 'info'); shipImgRender();
+  const done = (msg, kind, url) => {
+    if (!still()) return; // 已關閉／換商品／換店別／被新的上傳取代 → 丟棄
+    _shipEdit.uploading = false;
+    if (url) { const u = document.getElementById('shipImageUrl'); if (u) u.value = url; _shipEdit.source = 'custom'; }
+    _shipImgHint(msg, kind); shipImgRender();
+  };
+  const reader = new FileReader();
+  reader.onerror = () => done('讀取檔案失敗，原設定未變更。', 'error');
+  reader.onload = async () => {
+    if (!still()) return;
+    try {
+      const res = await apiFetch('/api/uploads/image', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ image_base64: reader.result }) });
+      let json = null; try { json = await res.json(); } catch (e) { json = null; }
+      if (!res.ok || !json || !json.success || !json.url) {
+        const msg = (json && json.message) || (res.status === 413 ? '圖片檔案過大（上限 4MB）' : `上傳失敗（HTTP ${res.status}）`);
+        return done('上傳失敗：' + msg + '。原設定未變更。', 'error');
+      }
+      done('✅ 上傳成功，已設為宅配專用圖片（按「儲存宅配設定」後生效）。', 'ok', json.url);
+    } catch (e) { done('上傳失敗：網路錯誤，原設定未變更。', 'error'); }
+  };
+  reader.readAsDataURL(file);
+}
+
 async function openShippingProductModal(id) {
   // fix18-10-hotfix22A：強制先關閉「LINE 上架設定」Modal，避免殘留 open 狀態造成雙 Modal 同時出現
   closeLineSettingsModal();
   // fix18-10-hotfix22A補充：立即開啟 Modal（不等待 API 回應），避免 fetch 較慢或失敗時
   // 讓使用者誤以為「點了沒反應」。欄位先顯示載入中，資料到位後再填入。
+  _shipResetFields();
+  const seq = ++_shipEdit.seq;
+  _shipEdit = { ..._shipEdit, seq, productId: id, storeId: _shipCurrentStoreId(), source: 'inherit', mainImage: '', savedCustom: '', uploading: false, saving: false, loaded: false };
   const modal = document.getElementById('shippingProductModal');
   const idEl = document.getElementById('shipSettingsProductId');
   const nameEl = document.getElementById('shipSettingsProductName');
   if (idEl) idEl.value = id;
   if (nameEl) nameEl.textContent = '載入中…';
   if (modal) modal.classList.add('open');
+  shipImgRender();
   try {
     const res = await apiFetch('/api/products/' + id);
     const json = await res.json();
-    if (!json.success) { showToast('載入失敗：' + (json.message || ''), 'error'); return; }
+    if (!_shipEditValid(seq, id)) return; // SHIPPING_IMAGE_UPLOAD：晚到的讀取結果不屬於目前這次編輯 → 丟棄
+    if (!json.success) { showToast('載入失敗：' + (json.message || ''), 'error'); if (nameEl) nameEl.textContent = '⚠️ 載入失敗，請關閉後重試'; return; }
     const p = json.data;
 
     if (idEl) idEl.value = id;
@@ -6046,22 +7421,27 @@ async function openShippingProductModal(id) {
     setV('shipSpec', p.shipping_spec || '');
     setV('shipSortOrder', Number(p.shipping_sort_order || 0));
     setV('shipDescription', p.shipping_description || '');
-    setV('shipImageUrl', p.shipping_image_url || '');
+    // SHIPPING_IMAGE_UPLOAD：既有 shipping_image_url 非空 → 辨識為宅配專用圖（原值保留）；空 → 沿用商品管理圖片
+    const savedCustom = String(p.shipping_image_url || '').trim();
+    setV('shipImageUrl', savedCustom);
+    _shipEdit.mainImage = String(p.image || '').trim();
+    _shipEdit.savedCustom = savedCustom;
+    _shipEdit.source = savedCustom ? 'custom' : 'inherit';
     const shipUpsellEl = document.getElementById('shipUpsell');
     if (shipUpsellEl) shipUpsellEl.checked = !!Number(p.shipping_upsell);
     const shipShareEl = document.getElementById('shipShareLineStock');
     if (shipShareEl) shipShareEl.checked = p.shipping_share_line_stock != null ? !!Number(p.shipping_share_line_stock) : true;
+    _shipEdit.loaded = true;
+    _shipImgHint('', '');
+    shipImgRender();
   } catch(e) {
+    if (!_shipEditValid(seq, id)) return;
     showToast('載入商品資料失敗：' + e.message, 'error');
     if (nameEl) nameEl.textContent = '⚠️ 載入失敗，請關閉後重試';
   }
 }
 
-function closeShippingProductModal() {
-  const modal = document.getElementById('shippingProductModal');
-  if (!modal) return;
-  modal.classList.remove('open');
-  // fix18-10-hotfix22A：完整清空狀態，避免下次開啟時殘留上一個商品的資料
+function _shipResetFields() {
   const idEl = document.getElementById('shipSettingsProductId');
   if (idEl) idEl.value = '';
   const nameEl = document.getElementById('shipSettingsProductName');
@@ -6076,10 +7456,51 @@ function closeShippingProductModal() {
   });
   const shareEl = document.getElementById('shipShareLineStock');
   if (shareEl) shareEl.checked = true; // 預設值：共用 LINE 份數
+  const fileEl = document.getElementById('shipImgFile'); if (fileEl) fileEl.value = '';
+  _shipImgHint('', '');
 }
 
+function closeShippingProductModal() {
+  const modal = document.getElementById('shippingProductModal');
+  if (!modal) return;
+  modal.classList.remove('open');
+  // SHIPPING_IMAGE_UPLOAD：關閉即結束這次編輯（序號遞增），進行中的讀取／上傳回應一律丟棄；不呼叫任何寫入 API
+  _shipEdit = { ..._shipEdit, seq: _shipEdit.seq + 1, productId: null, source: 'inherit', mainImage: '', savedCustom: '', uploading: false, saving: false, loaded: false };
+  // fix18-10-hotfix22A：完整清空狀態，避免下次開啟時殘留上一個商品的資料
+  _shipResetFields();
+  shipImgRender();
+}
+
+// SHIPPING_IMAGE_UPLOAD R2（獨立審核：儲存歸屬）：本次編輯已因店別切換而失效 → 停用儲存並提示，不送出、不關閉、不刷新列表
+function _shipEditInvalidateForStore() {
+  _shipEdit.loaded = false; _shipEdit.saving = false; _shipEdit.uploading = false;
+  _shipImgHint('登入店別已切換，這個編輯視窗已失效（未儲存）。請關閉後在目前店別重新開啟。', 'error');
+  shipImgRender();
+}
 async function saveShippingProductSettings() {
   const id = document.getElementById('shipSettingsProductId').value;
+  if (!id || !_shipEdit.loaded || _shipEdit.saving) return;
+  // SHIPPING_IMAGE_UPLOAD R2：儲存開始即擷取同一組「編輯序號＋商品＋店別」歸屬，送出前先核對
+  //   （與商品讀取、上傳相同的 _shipEditValid 規則）；店別已切換 → 不使用新店別的上下文送出舊編輯。
+  const seq = _shipEdit.seq, pid = _shipEdit.productId;
+  if (String(id) !== String(pid) || !_shipEditValid(seq, pid)) {
+    if (seq === _shipEdit.seq && String(id) === String(pid) && _shipEdit.storeId !== _shipCurrentStoreId()) _shipEditInvalidateForStore();
+    return;
+  }
+  if (_shipEdit.uploading) { _shipImgHint('圖片上傳中，請等上傳完成再儲存。', 'error'); return; }
+  // SHIPPING_IMAGE_UPLOAD：沿用＝空值；專用＝草稿網址（必須有有效來源，否則不送出、不清除原設定）
+  let shippingImageUrl = '';
+  if (_shipEdit.source === 'custom') {
+    const draft = _shipImgDraftUrl();
+    if (!draft) { _shipImgHint('已選「使用宅配專用圖片」但尚未設定圖片：請上傳或貼上網址，或改回「沿用商品管理圖片」。尚未儲存。', 'error'); showToast('請先設定宅配專用圖片', 'error'); return; }
+    if (draft !== _shipEdit.savedCustom && !_shipImgUrlUsable(draft)) { _shipImgHint('圖片網址格式不正確（需為 https://… 或 /uploads/…）。尚未儲存。', 'error'); showToast('圖片網址格式不正確', 'error'); return; }
+    shippingImageUrl = draft;
+  }
+  // 回應抵達後：只有仍屬於同一次編輯、同商品、同店別、視窗仍開著，才可變更忙碌狀態、關閉視窗、顯示提示、刷新列表。
+  //   過期回應（已關閉／換商品／換店別）一律不產生任何介面副作用；已送出的儲存可能已在伺服器完成，丟棄回應不代表撤回。
+  const stillMine = () => _shipEditValid(seq, pid);
+  const onStale = () => { if (seq === _shipEdit.seq && String(_shipEdit.productId) === String(pid) && _shipEdit.storeId !== _shipCurrentStoreId()) _shipEditInvalidateForStore(); };
+  _shipEdit.saving = true; shipImgRender();
   try {
     const res = await apiFetch(`/api/products/${id}/shipping-settings`, {
       method: 'PATCH',
@@ -6091,21 +7512,28 @@ async function saveShippingProductSettings() {
         shipping_spec:             document.getElementById('shipSpec')?.value.trim() || '',
         shipping_sort_order:       Number(document.getElementById('shipSortOrder')?.value || 0),
         shipping_description:      document.getElementById('shipDescription')?.value.trim() || '',
-        shipping_image_url:        document.getElementById('shipImageUrl')?.value.trim() || '',
+        shipping_image_url:        shippingImageUrl,
         shipping_upsell:           document.getElementById('shipUpsell')?.checked ? 1 : 0,
         shipping_share_line_stock: document.getElementById('shipShareLineStock')?.checked ? 1 : 0,
       })
     });
-    const json = await res.json();
-    if (!json.success) { showToast(json.message || '儲存失敗', 'error'); return; }
+    if (!stillMine()) return onStale();
+    let json = null; try { json = await res.json(); } catch (e) { json = null; }
+    if (!stillMine()) return onStale();
+    _shipEdit.saving = false; shipImgRender();
+    if (!json || !json.success) { showToast((json && json.message) || '儲存失敗', 'error'); return; }
     showToast('冷藏宅配設定已儲存', 'success');
     closeShippingProductModal();
     // 若目前正在 LINE 商品管理頁的冷藏宅配分頁，重新整理該表格；否則不影響其他頁面
-    if (typeof _lpmTab !== 'undefined' && _lpmTab === 'shipping') {
+    if ((typeof _lpmTab !== 'undefined' && _lpmTab === 'shipping') || _isLineProductsPageActive()) {
       loadLineProductsPage();
     }
     if (typeof loadProductsPage === 'function') loadProductsPage();
-  } catch(e) { showToast('網路錯誤', 'error'); }
+  } catch(e) {
+    if (!stillMine()) return onStale();
+    _shipEdit.saving = false; shipImgRender();
+    showToast('網路錯誤', 'error');
+  }
 }
 
 
@@ -7626,6 +9054,8 @@ async function loadLineBizStatus() {
     // fix18-06: 今日臨時截止時間顯示（只顯示今天的設定，舊的忽略）
     _renderTodayCutoffStatus('takeout',   d.takeout_today_cutoff_time,   d.takeout_today_cutoff_date);
     _renderTodayCutoffStatus('delivery',  d.delivery_today_cutoff_time,  d.delivery_today_cutoff_date);
+    // R54.4／MBV2-HF1-C6.2 PREORDER_CUTOFF：預訂截止規則填入（未設定＝關閉）
+    _fillPreorderCutoffForm('takeout', d); _fillPreorderCutoffForm('delivery', d);
     renderModeHoursGrid('takeoutBizHoursGrid', d.takeout_business_hours);
     renderModeHoursGrid('deliveryBizHoursGrid', d.delivery_business_hours);
     // ── 整體營業時間（舊版相容）──────────────────────────
@@ -8682,6 +10112,66 @@ async function saveTakeoutDeliveryRule(mode) {
   } catch(e) { showToast('儲存失敗', 'error'); }
 }
 
+// ── R54.4／MBV2-HF1-C6.2 PREORDER_CUTOFF：預訂截止規則（依取餐日期決定最晚下單時間）──────────────
+// 只寫入 <mode>_preorder_cutoff_* 三個設定；不修改既有訂單、購物車或顧客登記。後端另有格式與範圍驗證。
+function _fillPreorderCutoffForm(mode, d) {
+  const en = document.getElementById(`set-${mode}_preorder_cutoff_enabled`);
+  const days = document.getElementById(`set-${mode}_preorder_cutoff_days_before`);
+  const tm = document.getElementById(`set-${mode}_preorder_cutoff_time`);
+  if (en) en.checked = d[`${mode}_preorder_cutoff_enabled`] === '1';
+  if (days) days.value = d[`${mode}_preorder_cutoff_days_before`] != null ? d[`${mode}_preorder_cutoff_days_before`] : '';
+  if (tm) tm.value = d[`${mode}_preorder_cutoff_time`] || '';
+  renderPreorderCutoffPreview(mode);
+}
+function _pcTaipeiToday() {
+  const n = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Taipei' }));
+  return { y: n.getFullYear(), m: n.getMonth() + 1, d: n.getDate() };
+}
+// 預覽只是說明文字（以今天起的三個取餐日示範）；實際判斷一律在後端 utils/preorderCutoff.js
+function renderPreorderCutoffPreview(mode) {
+  const box = document.getElementById(`${mode}-preorder-cutoff-preview`);
+  if (!box) return;
+  const label = mode === 'delivery' ? '外送' : '外帶';
+  const en = !!document.getElementById(`set-${mode}_preorder_cutoff_enabled`)?.checked;
+  const daysRaw = String(document.getElementById(`set-${mode}_preorder_cutoff_days_before`)?.value ?? '').trim();
+  const tm = String(document.getElementById(`set-${mode}_preorder_cutoff_time`)?.value || '').trim();
+  const daysOk = /^\d{1,2}$/.test(daysRaw) && Number(daysRaw) <= 60;
+  const tmOk = /^([01]\d|2[0-3]):([0-5]\d)$/.test(tm);
+  if (!en) { box.innerHTML = `<span style="color:var(--text-muted)">目前未啟用：${label}維持原本的接單規則（今日截止、備餐時間、可預訂天數等）。</span>`; return; }
+  if (!daysOk || !tmOk) { box.innerHTML = `<span style="color:#e53935">請填寫截止天數（0～60）與截止時間後再儲存。</span>`; return; }
+  const n = Number(daysRaw);
+  const t = _pcTaipeiToday();
+  const WD = ['日', '一', '二', '三', '四', '五', '六'];
+  const lines = [];
+  for (let i = 1; i <= 3; i++) {
+    const pick = new Date(Date.UTC(t.y, t.m - 1, t.d + i));
+    const dl = new Date(Date.UTC(t.y, t.m - 1, t.d + i - n));
+    const fmt = (x) => `${x.getUTCMonth() + 1}/${x.getUTCDate()}（${WD[x.getUTCDay()]}）`;
+    lines.push(`選 <b>${fmt(pick)}</b> 取餐 → 最晚 <b>${fmt(dl)} ${tm}</b> 前完成下單`);
+  }
+  const rule = n === 0 ? `取餐當日 ${tm} 截止` : `取餐日前 ${n} 天 ${tm} 截止`;
+  box.innerHTML = `<div style="font-weight:700;margin-bottom:4px">預覽（${label}｜${rule}；到達 ${tm}:00 起即不接受該日期的新訂單）</div>` + lines.join('<br>')
+    + `<div style="color:var(--text-muted);margin-top:4px">實際可選日期仍受營業日、公休、行事曆、可預訂天數與商品額度限制。</div>`;
+}
+async function savePreorderCutoffRule(mode) {
+  const m = mode === 'delivery' ? 'delivery' : 'takeout';
+  const en = !!document.getElementById(`set-${m}_preorder_cutoff_enabled`)?.checked;
+  const daysRaw = String(document.getElementById(`set-${m}_preorder_cutoff_days_before`)?.value ?? '').trim();
+  const tm = String(document.getElementById(`set-${m}_preorder_cutoff_time`)?.value || '').trim();
+  const body = { [`${m}_preorder_cutoff_enabled`]: en ? '1' : '0' };
+  if (daysRaw !== '') body[`${m}_preorder_cutoff_days_before`] = daysRaw;
+  if (tm !== '') body[`${m}_preorder_cutoff_time`] = tm;
+  if (en && (daysRaw === '' || tm === '')) { showToast('啟用預訂截止規則時，請填寫截止天數與截止時間', 'error'); return; }
+  try {
+    const r = await apiFetch('/api/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    let j = null;
+    if (r && typeof r.json === 'function') { try { j = await r.json(); } catch { j = null; } } else j = (r && r.body) || null;
+    if (!r || r.ok === false || !j || j.success === false) { showToast((j && j.message) || '儲存失敗', 'error'); return; }
+    showToast(`✅ ${m === 'takeout' ? '外帶' : '外送'}預訂截止規則已儲存`, 'success');
+    loadLineBizStatus();
+  } catch (e) { showToast('儲存失敗' + (e && e.message ? '：' + e.message : ''), 'error'); }
+}
+
 async function saveModeHoursFromGrid(mode) {
   await saveTakeoutDeliveryRule(mode);
 }
@@ -8798,6 +10288,7 @@ function normalizePreorder(o, source) {
       total: Number(o.total || 0),
       payment_method: o.payment_method || '',
       payment_status: o.payment_status || 'pending',
+      payment_display: o.payment_display || null,
       order_status: o.shipping_status || 'pending',
       logistics_status: o.shipping_status || 'pending',
       note: o.shipping_note || o.note || '',
@@ -8825,6 +10316,7 @@ function normalizePreorder(o, source) {
     total: Number(o.total || 0),
     payment_method: o.payment_method || '',
     payment_status: o.payment_status || '',
+    payment_display: o.payment_display || null,
     order_status: o.order_status || o.status || 'pending',
     logistics_status: '',
     note: o.note || '',
@@ -9114,7 +10606,7 @@ function renderLinePreordersTable() {
       </td>
       <td style="${tdS};text-align:center;font-size:11px">
         ${PAY_LABEL[n.payment_method]||n.payment_method||'—'}
-        ${n.payment_status ? `<div style="font-size:9px;color:${n.payment_status==='paid'?'#06C755':'var(--text-muted,#64748b)'}">${n.payment_status==='paid'?'✅ 已付款':(n.payment_status==='pending'?'待付款':escHtml(n.payment_status))}</div>` : ''}
+        ${n.payment_display ? `<div style="margin-top:2px">${c54PayBadge(n)}</div>` : n.payment_status ? `<div style="font-size:9px;color:${n.payment_status==='paid'?'#06C755':'var(--text-muted,#64748b)'}">${n.payment_status==='paid'?'✅ 已付款':(n.payment_status==='pending'?'待付款':escHtml(n.payment_status))}</div>` : ''}
       </td>
       <td style="${tdS};font-size:11px;color:var(--text-muted,#64748b)">${escHtml(n.note||'')}</td>
       <td style="${tdS};text-align:center">
@@ -9168,20 +10660,42 @@ function initLineProductsNav() {
   if (toolBtn)    toolBtn.style.display    = hasLine ? '' : 'none';
 }
 
+// R54.4／MBV2-HF1-C1：表頭欄數單一來源（今日販售／預購數量共用主表 14 欄；
+// 冷藏宅配表 12 欄，含新增的「商品／LINE 販售」欄）。載入中、空資料、錯誤列一律使用。
+const LPM_MAIN_COLS = 14;
+const LPM_SHIP_COLS = 12;
+function _lpmStateRow(cols, text, color) {
+  return `<tr><td colspan="${cols}" style="text-align:center;padding:40px;color:${color || 'var(--text-muted,#64748b)'}">${text}</td></tr>`;
+}
+// 依目前分頁重新渲染（冷藏宅配分頁必須更新宅配表，不能只更新隱藏的主表）
+function lpmRenderActiveTab() {
+  if (_lpmTab === 'demand') { loadDemandAdminTab(); return; } // R54.4／MBV2-HF1-C3
+  if (_lpmTab === 'shipping') renderLpmShippingTable(_lpmProducts);
+  else renderLpmTable(_lpmProducts);
+}
+function _isLineProductsPageActive() {
+  const pg = document.getElementById('page-line_products');
+  return !!(pg && pg.classList.contains('active'));
+}
+
 // ── 載入 LINE 商品管理頁 ──────────────────────────────────
 async function loadLineProductsPage() {
   const tbody = document.getElementById('lpm-tbody');
   if (!tbody) return;
-  tbody.innerHTML = '<tr><td colspan="13" style="text-align:center;padding:40px;color:var(--text-muted,#64748b)">載入中…</td></tr>';
+  const shipTbody = document.getElementById('lpm-shipping-tbody');
+  tbody.innerHTML = _lpmStateRow(LPM_MAIN_COLS, '載入中…');
+  if (shipTbody) shipTbody.innerHTML = _lpmStateRow(LPM_SHIP_COLS, '載入中…');
   _lpmEditing = {};
   try {
     const res  = await apiFetch('/api/products/line-products/list');
     const json = await res.json();
     if (!json.success) throw new Error(json.message || '載入失敗');
     _lpmProducts = json.data || [];
-    renderLpmTable(_lpmProducts);
+    lpmRenderActiveTab();
   } catch(e) {
-    if (tbody) tbody.innerHTML = `<tr><td colspan="13" style="text-align:center;padding:40px;color:#ef4444">載入失敗：${escHtml(e.message)}</td></tr>`;
+    const msg = `載入失敗：${escHtml(e.message)}`;
+    tbody.innerHTML = _lpmStateRow(LPM_MAIN_COLS, msg, '#ef4444');
+    if (shipTbody) shipTbody.innerHTML = _lpmStateRow(LPM_SHIP_COLS, msg, '#ef4444');
   }
 }
 
@@ -9204,24 +10718,1065 @@ function lpmSwitchTab(tab) {
   if (todayBtn)    { todayBtn.style.color    = tab==='today'    ? 'var(--accent,#3b82f6)' : 'var(--text-muted,#64748b)'; todayBtn.style.borderBottomColor    = tab==='today'    ? 'var(--accent,#3b82f6)' : 'transparent'; }
   if (preorderBtn) { preorderBtn.style.color = tab==='preorder' ? '#a78bfa'                : 'var(--text-muted,#64748b)'; preorderBtn.style.borderBottomColor = tab==='preorder' ? '#7c3aed' : 'transparent'; }
   if (shippingBtn) { shippingBtn.style.color = tab==='shipping' ? '#1565c0'                : 'var(--text-muted,#64748b)'; shippingBtn.style.borderBottomColor = tab==='shipping' ? '#1565c0' : 'transparent'; }
+  const demandBtn = document.getElementById('lpm-tab-demand');
+  if (demandBtn)   { demandBtn.style.color   = tab==='demand'   ? '#06C755'                : 'var(--text-muted,#64748b)'; demandBtn.style.borderBottomColor   = tab==='demand'   ? '#06C755' : 'transparent'; }
+  const demandCtrls = document.getElementById('lpm-demand-controls');
+  const demandWrap  = document.getElementById('lpm-demand-wrap');
+  if (demandCtrls) demandCtrls.style.display = tab==='demand' ? 'block' : 'none';
+  if (demandWrap)  demandWrap.style.display  = tab==='demand' ? 'block' : 'none';
 
   if (todayControls)  todayControls.style.display  = tab==='today'    ? 'block' : 'none';
   if (preorderCtrls)  preorderCtrls.style.display  = tab==='preorder' ? 'block' : 'none';
   if (shippingCtrls)  shippingCtrls.style.display  = tab==='shipping' ? 'block' : 'none';
 
-  if (tableWrap)     tableWrap.style.display     = tab==='shipping' ? 'none'  : 'block';
+  if (tab !== 'demand' && typeof pdAutoLeave === 'function') pdAutoLeave(); // R54.4／MBV2-HF1-C4.2：離開補貨登記分頁即停止自動更新
+  if (tab === 'demand' && typeof rnAutoLoad === 'function') rnAutoLoad(); // C6：自動通知設定
+  if (tableWrap)     tableWrap.style.display     = (tab==='shipping' || tab==='demand') ? 'none'  : 'block';
   if (shipTableWrap) shipTableWrap.style.display  = tab==='shipping' ? 'block' : 'none';
 
-  if (tab === 'shipping') {
-    renderLpmShippingTable(_lpmProducts);
-  } else {
-    renderLpmTable(_lpmProducts);
+  lpmRenderActiveTab();
+}
+
+// ── R54.4／MBV2-HF1-C3：商品補貨登記（後台需求清單）──────────────────────────
+// 只讀取 /api/product-demand-admin（店家 JWT）；統計由後端計算並排除取消／過期登記。
+const _PD_STATUS_LABEL = { available: '正常販售', sold_out_today: '今日完售', paused: '暫停販售', sold_out_indefinitely: '長期下架' };
+const _PD_PREF_LABEL = { takeout: '外帶自取', delivery: '外送', any: '都可以' };
+const _PD_ROW_STATUS = { active: '有效', cancelled: '已取消', expired: '已過期', notified: '已通知', converted: '已轉單', completed: '已完成' };
+// R54.4／MBV2-HF1-C6.2：份數拆分（原登記＝期望份數；已完成＝有效訂單已成立；訂購中＝待付款；尚待購買）。只有出現訂單連動時才顯示。
+function _pdQtySubText(r, sep) {
+  const s = Number(r.settled_qty) || 0, rv = Number(r.reserved_qty) || 0, c = Number(r.completed_requests) || 0;
+  if (!s && !rv && !c) return '';
+  const parts = [`已完成 ${s}`, `訂購中 ${rv}`, `尚待購買 ${Number(r.to_buy_qty) || 0}`];
+  if (c) parts.push(`已完成登記 ${c} 筆`);
+  return parts.join(sep || '・');
+}
+
+// ── R54.4／MBV2-HF1-C4.2：補貨登記分頁自動更新 ─────────────────────────────────
+//   - 進入分頁立即讀取；停留在分頁且頁面可見時每 10 秒讀取一次（發送中的批次期間 2 秒）；
+//     恢復可見、視窗取得焦點、重新進入分頁立即讀取；離開分頁／頁面、隱藏時停止並使舊回應失效。
+//   - 只用一個 setTimeout 鏈（不累積 timer）；可見性／焦點監聽器全頁只註冊一次。
+//   - 同一時間最多一個讀取：進行中再要求更新只標記「完成後再讀一次」；切換商品時取消舊商品的請求。
+//   - 一次讀取 GET /snapshot：總表、通知能力、目前展開商品的明細與批次為同一資料時點，在同一輪協調套用。
+//   - 只局部更新數字與列內容：不清空表格、不重建通知面板，保留未儲存設定、正在送出的開關、
+//     展開的明細與批次明細、日期與取餐方式、預覽內容、捲動與焦點。
+//   - 較早發出的讀取不覆蓋稍後完成的店家操作（以操作序號判斷）；舊商品／舊頁面／舊身分的回應一律丟棄。
+//   - 失敗時保留原資料、不跳通知，只顯示「資料可能尚未更新」；重試間隔 15→30→60 秒。
+//   - 只讀取：不建立預覽、不確認、不續送、不觸發任何寫入。
+const PD_AUTO_INTERVAL_MS = 10000;
+const PD_AUTO_FAST_MS = 2000;
+const PD_AUTO_TIMEOUT_MS = 25000;
+const _pdAuto = {
+  timer: null, inflight: null, inflightPid: null, rerun: false, epoch: 0, failCount: 0, lastOkAt: null, lastStartAt: 0,
+  owner: null, wired: false, openPid: null, detailEpoch: 0, fastPoll: false, hasData: false,
+  settingsDirty: false, mut: { seq: 0, pending: {}, doneAt: {} },
+  // R54.4／MBV2-HF1-C4.3：設定輸入的編輯版本。每次編輯（總開關、有效天數）遞增；儲存成功只清除
+  // 「送出時的那個版本」的未儲存狀態，送出後的新編輯保持未儲存、不被儲存結果或自動更新覆蓋。
+  settingsRev: 0,
+  // R54.4／MBV2-HF1-C4.3：通知批次明細查詢序號（每個批次）。手動與背景查詢共用；只有比「已套用」更新的回應能寫入。
+  batchReq: {}, batchStale: {},
+  // R54.4／MBV2-HF1-C6.1 列表操作優化：商品參與「恢復販售自動通知」的共用狀態（列表與明細是同一設定的兩個入口）。
+  //   part[pid]＝伺服器最後確認的參與值（1／0；未知＝undefined，不當成未參與）；busy[pid]＝儲存中（兩個入口一起鎖定）；
+  //   fb[pid]＝簡短回饋；cfg＝全店開關（未知＝null）；gen＝身分世代（換店／換帳號／登出時遞增，舊回應不寫入）。
+  ap: { gen: 0, cfgKnown: false, err: false, enabled: null, enabledAt: null, send: null, complete: null, part: {}, partSet: new Set(), partKnown: false, busy: {}, fb: {}, rows: null,
+        readSeq: 0, gseq: 0, errSeq: 0, pseq: {} }, // C6.1 UI 時序補修：跨來源讀取序號（見 _pdApApply）
+};
+function _pdOwnerKey() {
+  let sid = '';
+  try { sid = (window.currentStore && window.currentStore.store_id) || JSON.parse(localStorage.getItem('pos_store_info') || '{}').store_id || ''; } catch { sid = ''; }
+  return String(sid) + '|' + String(getToken() || '');
+}
+function _pdTabActive() { return typeof _isLineProductsPageActive === 'function' && _isLineProductsPageActive() && _lpmTab === 'demand'; }
+function _pdShouldRun() { return _pdTabActive() && !document.hidden; }
+function _pdMutBegin(key) { const m = _pdAuto.mut; m.pending[key] = (m.pending[key] || 0) + 1; }
+function _pdMutEnd(key) { const m = _pdAuto.mut; m.pending[key] = Math.max(0, (m.pending[key] || 0) - 1); m.doneAt[key] = ++m.seq; }
+// 這個欄位在本次讀取發出後是否有店家操作（進行中或已完成）→ 不以本次回應覆蓋
+function _pdMutBlocks(key, ctx) { const m = _pdAuto.mut; return (m.pending[key] || 0) > 0 || (m.doneAt[key] || 0) > ctx.mutSeq; }
+function _pdWire() {
+  if (_pdAuto.wired) return;
+  _pdAuto.wired = true;
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) { _pdHalt(); return; }
+    if (_pdShouldRun()) pdAutoRefreshNow('visible');
+  });
+  window.addEventListener('focus', () => { if (_pdShouldRun() && Date.now() - _pdAuto.lastStartAt > 1500) pdAutoRefreshNow('focus'); });
+  // 其他分頁登出／換店（localStorage 變更）：立即確認身分，舊身分的資料先清除
+  window.addEventListener('storage', (e) => { if ((e.key === TOKEN_KEY || e.key === 'pos_store_info' || e.key === null) && _pdShouldRun()) pdAutoRefreshNow('owner'); });
+  const en = document.getElementById('pd-set-enabled'), ttl = document.getElementById('pd-set-ttl');
+  const edited = () => { _pdAuto.settingsDirty = true; _pdAuto.settingsRev++; };
+  if (en) en.addEventListener('change', edited);
+  const sm = document.getElementById('pd-set-subscribe-mode'); if (sm) sm.addEventListener('change', edited); // C4.5
+  if (ttl) { ttl.addEventListener('input', edited); ttl.addEventListener('change', edited); }
+}
+// 停止輪詢並使進行中的回應失效（離開分頁／頁面、隱藏、登入失效）
+function _pdHalt() {
+  const A = _pdAuto;
+  A.epoch++;
+  if (A.timer) { clearTimeout(A.timer); A.timer = null; }
+  if (A.inflight) { try { A.inflight.superseded = true; A.inflight.abort(); } catch {} A.inflight = null; A.inflightPid = null; }
+  A.rerun = false;
+}
+function pdAutoLeave() { _pdHalt(); }
+function pdAutoEnter() {
+  _pdWire();
+  const tbody = document.getElementById('lpm-demand-tbody');
+  if (tbody && !_pdAuto.hasData) tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;padding:40px;color:var(--text-muted,#64748b)">載入中…</td></tr>';
+  _pdHalt();
+  pdAutoRefreshNow('enter');
+}
+function pdAutoState() { const A = _pdAuto; return { listeners: A.wired ? 1 : 0, hasTimer: !!A.timer, inflight: !!A.inflight, epoch: A.epoch, failCount: A.failCount, lastOkAt: A.lastOkAt ? A.lastOkAt.toISOString() : null, openPid: A.openPid }; }
+function _pdSchedule() {
+  const A = _pdAuto;
+  if (A.timer) { clearTimeout(A.timer); A.timer = null; }
+  if (!_pdShouldRun()) return;
+  const delay = A.failCount > 0 ? Math.min(60000, 15000 * Math.pow(2, A.failCount - 1)) : (A.fastPoll ? PD_AUTO_FAST_MS : PD_AUTO_INTERVAL_MS);
+  A.timer = setTimeout(() => { A.timer = null; if (_pdShouldRun()) pdAutoRefreshNow('tick'); }, delay);
+}
+// 舊名稱保留（分頁切換、其他程式呼叫）：進入分頁＝立即讀取並開始自動更新
+function loadDemandAdminTab() { pdAutoEnter(); }
+async function pdAutoRefreshNow(reason) {
+  const A = _pdAuto;
+  if (!_pdTabActive()) return;
+  if (document.hidden && reason !== 'manual') return;
+  if (A.inflight) {
+    // 進行中的讀取若屬於另一個商品（切換明細）→ 取消後重讀；否則完成後再讀一次（不重疊）
+    if ((reason === 'open' || reason === 'close') && A.inflightPid !== A.openPid) { try { A.inflight.superseded = true; A.inflight.abort(); } catch {} A.inflight = null; }
+    else { A.rerun = true; return; }
   }
+  if (A.timer) { clearTimeout(A.timer); A.timer = null; }
+  const owner = _pdOwnerKey();
+  if (A.owner && A.owner !== owner) _pdClearDisplay('owner'); // 登入身分／店別已改變：先清除上一個身分的資料
+  const ctx = { epoch: A.epoch, owner, pid: A.openPid, detailEpoch: A.detailEpoch, mutSeq: A.mut.seq, gen: A.ap.gen, rseq: ++A.ap.readSeq }; // rseq：C6.1 UI 時序補修（跨來源讀取順序）
+  const ctl = new AbortController();
+  A.inflight = ctl; A.inflightPid = ctx.pid; A.lastStartAt = Date.now();
+  const to = setTimeout(() => { try { ctl.abort(); } catch {} }, PD_AUTO_TIMEOUT_MS);
+  let outcome = 'fail';
+  try {
+    const url = '/api/product-demand-admin/snapshot' + (ctx.pid != null ? `?product_id=${encodeURIComponent(ctx.pid)}` : '');
+    const res = await apiFetch(url, { signal: ctl.signal, cache: 'no-store' });
+    if (ctl.superseded || ctx.epoch !== A.epoch) { outcome = 'stale'; }
+    else if (res.status === 401 || res.status === 403) { outcome = 'auth'; }
+    else {
+      const json = await res.json();
+      if (ctl.superseded || ctx.epoch !== A.epoch) outcome = 'stale';
+      else if (_pdOwnerKey() !== ctx.owner) outcome = 'owner';
+      else if (json && json.success && json.data) { _pdApply(json.data, ctx); A.owner = ctx.owner; outcome = 'ok'; }
+    }
+  } catch (e) { outcome = (ctl.superseded || ctx.epoch !== A.epoch) ? 'stale' : 'fail'; }
+  finally { clearTimeout(to); if (A.inflight === ctl) { A.inflight = null; A.inflightPid = null; } }
+  if (outcome === 'stale') return;
+  if (outcome === 'auth') { _pdClearDisplay('auth'); _pdHalt(); return; }
+  if (outcome === 'owner') { _pdClearDisplay('owner'); A.rerun = true; }
+  else if (outcome === 'ok') { A.failCount = 0; A.lastOkAt = new Date(); }
+  else { A.failCount++; _pdApReadFail(ctx); } // C6.1 UI 時序補修：自動通知資料的讀取失敗依讀取序號判斷
+  _pdRenderStatus();
+  if (A.rerun) { A.rerun = false; if (_pdShouldRun()) return pdAutoRefreshNow('rerun'); }
+  _pdSchedule();
+}
+function _pdFmtTaipei(d) {
+  try { return new Intl.DateTimeFormat('zh-TW', { timeZone: 'Asia/Taipei', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).format(d); }
+  catch { return d.toISOString(); }
+}
+function _pdRenderStatus() {
+  const A = _pdAuto;
+  const lu = document.getElementById('pd-last-updated');
+  if (lu) lu.textContent = A.lastOkAt ? `最後更新：${_pdFmtTaipei(A.lastOkAt)}（台北時間）・每 10 秒自動更新` : '最後更新：—';
+  const w = document.getElementById('pd-refresh-warning');
+  if (w) {
+    w.style.display = A.failCount > 0 ? '' : 'none';
+    w.textContent = A.failCount > 0 ? '⚠ 資料可能尚未更新（連線暫時失敗，將自動重試）' : '';
+  }
+  if (A.failCount > 0 && !A.hasData) {
+    const tbody = document.getElementById('lpm-demand-tbody');
+    if (tbody) tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;padding:40px;color:#ef4444">載入失敗，將自動重試；也可按「重新整理」。</td></tr>';
+  }
+  _pdApRenderSummary(); // C6.1 列表操作優化：讀取失敗時摘要顯示「狀態待更新」
+}
+// 登入身分／店別改變或登入失效：不保留、不顯示上一個身分的資料
+function _pdClearDisplay(reason) {
+  const A = _pdAuto;
+  A.owner = null; A.hasData = false; A.lastOkAt = null; A.failCount = 0; A.settingsDirty = false;
+  const tbody = document.getElementById('lpm-demand-tbody');
+  _pdApReset(); // C6.1 列表操作優化：上一個身分的參與狀態不保留；進行中的儲存回應不再寫入畫面
+  if (tbody) tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;padding:40px;color:var(--text-muted,#64748b)">${reason === 'auth' ? '登入已失效或沒有權限，請重新登入後再查看。' : '載入中…'}</td></tr>`;
+  _pdCloseDetailBox();
+  const cap = document.getElementById('pd-restock-cap'); if (cap) cap.textContent = '';
+  const ns = document.getElementById('pd-notify-state'); if (ns) ns.textContent = '';
+  _pdRenderStatus();
+}
+function _pdApply(d, ctx) {
+  const A = _pdAuto;
+  try { _rnMaybeRefresh(); } catch (e) {}
+  const sum = d.summary || {};
+  _pdApplyConfig(sum.config || {}, ctx);
+  if (d.capability) _pdApplyCapability(d.capability, ctx);
+  _pdApApply(d.auto, d.auto_error, ctx, (sum.products || []).map((x) => Number(x.product_id))); // C6.1 列表操作優化：先套用參與狀態，列表重建時即為最新值
+  _pdApplySummary(sum.products || [], ctx);
+  A.hasData = true;
+  // 明細與批次：只套用到「發出請求時」與「現在」都是同一個展開商品的面板
+  const box = document.getElementById('lpm-demand-detail');
+  const sameDetail = ctx.pid != null && A.openPid === ctx.pid && A.detailEpoch === ctx.detailEpoch && box && box.style.display !== 'none' && document.getElementById('pd-detail-head');
+  if (sameDetail) {
+    _pdApplyDetail(d.detail, d.detail_error, ctx);
+    _pdApplyBatches(ctx.pid, d.batches || [], ctx);
+  } else if (ctx.pid == null) A.fastPoll = false;
+}
+function _pdApplyConfig(cfg, ctx) {
+  const A = _pdAuto;
+  const en = document.getElementById('pd-set-enabled'), ttl = document.getElementById('pd-set-ttl');
+  const ae = document.activeElement;
+  const block = A.settingsDirty || _pdMutBlocks('settings', ctx);
+  if (en && !block && ae !== en) en.checked = !!cfg.enabled;
+  if (ttl && !block && ae !== ttl) ttl.value = cfg.ttl_days || 30;
+  const sm = document.getElementById('pd-set-subscribe-mode');
+  if (sm && !block && ae !== sm) sm.value = cfg.subscribe_mode === 'register_subscribe' ? 'register_subscribe' : 'opt_in';
+  const ns = document.getElementById('pd-notify-state');
+  // C6.1 列表操作優化：區分手動與自動流程（自動發送另需全店自動通知開啟＋商品參與）
+  if (ns) ns.textContent = cfg.notify_available ? 'LINE 補貨通知：已啟用（手動：由店家預覽並確認發送；自動：只在開啟「恢復販售時自動發送」且商品參與時發送）' : 'LINE 補貨通知：尚未啟用（顧客僅能補貨登記，不會發送 LINE 通知）';
+}
+function _pdApplyCapability(c, ctx) {
+  const box = document.getElementById('pd-restock-cap');
+  const miss = { line_channel_token: 'LINE Channel Access Token', line_member_liff_id: 'LINE 會員 LIFF ID（商品直達連結）', demand_disabled: '補貨登記入口已關閉' };
+  const chk = document.getElementById('pd-set-notify');
+  if (chk && !_pdMutBlocks('notify', ctx) && document.activeElement !== chk) chk.checked = !!c.send_enabled;
+  if (!box) return;
+  const html = `通知發送：<strong>${c.send_enabled ? '已開啟' : '關閉'}</strong>
+      ・必要設定：${c.config_complete ? '完整' : `<span style="color:#ef4444">缺少 ${(c.missing || []).map(m => escHtml(miss[m] || m)).join('、')}</span>`}
+      ・LINE 權杖：${c.token_configured ? '已設定（未驗證可發送）' : '未設定'}
+      ・目前${c.notify_available ? '<span style="color:#16a34a">可用</span>' : '不可用'}`;
+  if (box.dataset.h !== html) { box.innerHTML = html; box.dataset.h = html; }
+}
+function _pdRowHtml(r) {
+  return `<tr id="pd-row-${r.product_id}" style="border-bottom:1px solid var(--border,#334155)">
+      <td style="padding:8px 12px" class="pd-name">${_pdNameHtml(r)}</td>
+      <td style="padding:8px;text-align:center" class="pd-status">${escHtml(_PD_STATUS_LABEL[r.sale_status] || r.sale_status)}</td>
+      <td style="padding:8px;text-align:center;font-weight:700" class="pd-users">${r.active_users}</td>
+      <td style="padding:8px;text-align:center;font-weight:700" class="pd-qty-cell"><span class="pd-qty">${r.total_qty}</span><div class="pd-qty-sub" style="font-size:11px;font-weight:400;line-height:1.4;white-space:pre-line;color:var(--text-muted,#64748b)">${escHtml(_pdQtySubText(r, '\n'))}</div></td>
+      <td style="padding:8px;text-align:center"><label style="display:inline-flex;gap:4px;align-items:center"><input type="checkbox" class="pd-collect" ${r.demand_collect_enabled ? 'checked' : ''} onchange="toggleDemandCollect(${r.product_id}, this.checked, this)"> 收集</label></td>
+      ${_pdApCellHtml(r.product_id)}
+      <td style="padding:8px;text-align:center;white-space:nowrap"><button class="btn-secondary pd-view" style="font-size:12px;padding:3px 10px" onclick="openDemandDetail(${r.product_id})">查看</button></td>
+    </tr>`;
+}
+function _pdNameHtml(r) { return `${escHtml(r.name)}${r.line_visible ? '' : ' <span style="font-size:11px;color:#ef4444">（LINE 未顯示）</span>'}`; }
+function _pdSetText(el, v) { if (el && el.textContent !== String(v)) el.textContent = String(v); }
+function _pdApplySummary(rows, ctx) {
+  const tbody = document.getElementById('lpm-demand-tbody');
+  if (!tbody) return;
+  if (!rows.length) {
+    tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;padding:40px;color:var(--text-muted,#64748b)">目前沒有 LINE 點餐商品</td></tr>';
+    _pdAuto.ap.rows = []; _pdApRenderSummary();
+    return;
+  }
+  const want = rows.map(r => 'pd-row-' + r.product_id).join(',');
+  const have = Array.from(tbody.children).map(tr => tr.id).join(',');
+  if (want !== have) {
+    // 商品清單有增減或排序改變：重建表格，並把焦點還給原本的商品列元件
+    const ae = document.activeElement;
+    const tr = ae && ae.closest ? ae.closest('tr[id^="pd-row-"]') : null;
+    const focusSel = tr ? `#${tr.id} ${ae.classList.contains('pd-collect') ? '.pd-collect' : (ae.classList.contains('pd-view') ? '.pd-view' : (ae.classList.contains('pd-auto') ? '.pd-auto' : ''))}` : '';
+    _pdAuto.ap.rows = rows.map((x) => Number(x.product_id));
+    tbody.innerHTML = rows.map(_pdRowHtml).join('');
+    _pdApRenderAll(); // C6.1：重建後的列沿用目前參與狀態（含儲存中），不閃回舊值
+    if (focusSel && !/\s$/.test(focusSel)) { const el = document.querySelector(focusSel); if (el) el.focus({ preventScroll: true }); }
+    return;
+  }
+  _pdAuto.ap.rows = rows.map((x) => Number(x.product_id));
+  for (const r of rows) {
+    const tr = document.getElementById('pd-row-' + r.product_id);
+    if (!tr) continue;
+    const nm = tr.querySelector('.pd-name'); const nh = _pdNameHtml(r);
+    if (nm && nm.dataset.h !== nh) { nm.innerHTML = nh; nm.dataset.h = nh; }
+    _pdSetText(tr.querySelector('.pd-status'), _PD_STATUS_LABEL[r.sale_status] || r.sale_status);
+    _pdSetText(tr.querySelector('.pd-users'), r.active_users);
+    _pdSetText(tr.querySelector('.pd-qty'), r.total_qty);
+    _pdSetText(tr.querySelector('.pd-qty-sub'), _pdQtySubText(r, '\n')); // C6.2
+    const cb = tr.querySelector('.pd-collect');
+    if (cb && !_pdMutBlocks('collect:' + r.product_id, ctx) && document.activeElement !== cb) cb.checked = !!r.demand_collect_enabled;
+  }
+  _pdApRenderAll();
+}
+async function toggleDemandCollect(pid, enabled, el) {
+  const key = 'collect:' + pid;
+  _pdMutBegin(key);
+  if (el) el.disabled = true;
+  let ok = false;
+  try {
+    const res = await apiFetch(`/api/product-demand-admin/products/${pid}/collect`, { method: 'PATCH', body: JSON.stringify({ enabled: !!enabled }) });
+    const json = await res.json();
+    if (!json.success) throw new Error(json.message || '更新失敗');
+    ok = true;
+    showToast(enabled ? '已開放此商品的補貨登記' : '已關閉此商品的補貨登記', 'success');
+  } catch (e) {
+    showToast(e.message || '更新失敗', 'error');
+    const cb = el || document.querySelector(`#pd-row-${pid} .pd-collect`); if (cb) cb.checked = !enabled; // 回復原值，下一輪以伺服器為準
+  } finally {
+    if (el) el.disabled = false;
+    _pdMutEnd(key);
+  }
+  pdAutoRefreshNow('mutation'); // 成功或失敗都立即以伺服器資料更新
+}
+// ── R54.4／MBV2-HF1-C6.1 列表操作優化：商品列表直接勾選「恢復販售通知」────────────────────────────
+//   - 同一個設定（PATCH /restock/auto/products/:id）的兩個入口：列表欄位與明細勾選，共用 _pdAuto.ap 狀態。
+//   - 讀取：隨既有 /snapshot 自動更新一次取得（auto.participating_product_ids）；不逐商品 GET、不另建輪詢。
+//   - 儲存：勾選即送出。同商品儲存期間兩個入口一起鎖定（其他商品可操作）；_pdMutBegin('auto:'+pid) 使較早發出的讀取不覆蓋。
+//   - 明確失敗（伺服器回覆 success:false，或 401／403）：回復已知狀態並顯示原因。
+//   - 逾時／網路中斷／回應無法解析（伺服器可能已完成）：不自動重送 PATCH，只重新讀取（GET /restock/auto）確認。
+//   - 未知狀態（尚未載入、讀取失敗）顯示載入中／狀態待更新，不當成未參與；全店開關關閉時仍可預選，不自動取消勾選。
+//   - 「收集登記」與「參與自動通知」分別儲存、互不連動。勾選只儲存參與設定：不建立預覽、不確認、不發送。
+//   - 不在前端模擬商品參與版本或全店 epoch：相同值重複儲存由後端「版本不變」規則處理。
+// ── R54.4／MBV2-HF1-C6.1 UI 時序補修 ──────────────────────────────────────────────────────────────
+//   A. 等待上限：PATCH 15 秒、確認 GET 10 秒，皆以 _pdApTimed() 涵蓋「請求＋回應內容解析」；到期即 abort 並結束該次流程
+//      （不再等待未結束的 Promise）。到期後解除本操作自己的 busy 與 mutation pending，值保持未知（'unknown'，不當成未參與），
+//      提示「暫時無法確認，將重新更新狀態」，交由既有自動更新取得伺服器狀態；不重送 PATCH、不另開確認輪詢。
+//   B. 跨來源讀取順序：/snapshot 的 auto、rnAutoLoad() 的設定 GET、確認 GET 共用同一個讀取序號 _pdAuto.ap.readSeq（發出時取號）。
+//      全店欄位與參與集合只接受比「已套用的最新讀取」更新的回應（gseq）；各商品另記自己的已套用序號（pseq），
+//      商品因儲存中而未套用的讀取不會被當成該商品的較新確定值。讀取失敗同樣依序號判斷（舊失敗不把較新成功標成失敗）。
+//      與既有 _pdMutBlocks（本頁寫入）、busy（儲存中）、gen／身分鍵（換店、換帳號、登出）防護並存。
+const PD_AP_SAVE_TIMEOUT_MS = 15000;
+const PD_AP_CONFIRM_TIMEOUT_MS = 10000;
+const _PD_AP_COLOR = { busy: '#f59e0b', ok: '#16a34a', err: '#ef4444', warn: '#f59e0b', unknown: 'var(--text-muted,#64748b)', '': 'var(--text-muted,#64748b)' };
+// 在 ms 內完成 run(signal)（含回應內容解析）；到期 abort 並回傳 { timeout: true }。永遠會 resolve，計時器一定清除。
+function _pdApTimed(run, ms) {
+  const ctl = new AbortController(); let timer = null;
+  const timeout = new Promise((resolve) => { timer = setTimeout(() => { try { ctl.abort(); } catch {} resolve({ timeout: true }); }, ms); });
+  let work;
+  try { work = Promise.resolve(run(ctl.signal)).then((value) => ({ value }), (error) => ({ error })); }
+  catch (error) { work = Promise.resolve({ error }); }
+  return Promise.race([work, timeout]).finally(() => { clearTimeout(timer); });
+}
+function _pdApNorm(c) {
+  return { enabled: !!c.enabled, enabled_at: c.enabled_at || null, send_enabled: !!c.send_enabled, notify_available: !!c.notify_available, config_complete: !!c.config_complete,
+    missing: c.missing || [], participating_product_ids: (c.participating_products || []).map((p) => Number(p.product_id)) };
+}
+function _pdApReset() {
+  const A = _pdAuto.ap;
+  A.gen++; A.cfgKnown = false; A.err = false; A.enabled = null; A.enabledAt = null; A.send = null; A.complete = null;
+  A.part = {}; A.partSet = new Set(); A.partKnown = false; A.busy = {}; A.fb = {}; A.rows = null;
+  A.gseq = 0; A.errSeq = 0; A.pseq = {}; // readSeq 持續遞增（不歸零），舊身分的讀取另由 gen 擋下
+  _pdApRenderSummary();
+}
+// 目前應顯示的值：儲存中＝送出的值；否則伺服器最後確認值；未知＝undefined（不當成 0）
+function _pdApValue(pid) {
+  const A = _pdAuto.ap; const b = A.busy[pid];
+  if (b) return b.want;
+  const v = A.part[pid];
+  if (v === 1 || v === 0) return v;
+  if (v === 'unknown') return undefined;
+  if (A.partKnown && A.partSet) return A.partSet.has(Number(pid)) ? 1 : 0;
+  return undefined;
+}
+// 只依「依序判斷後」的讀取失敗（不因較舊的失敗把較新的成功標成待更新）
+function _pdApStale() { return !!_pdAuto.ap.err; }
+function _pdApNote(pid) {
+  const A = _pdAuto.ap; const b = A.busy[pid];
+  if (b) return { t: b.phase === 'confirm' ? '確認中…' : '儲存中…', k: 'busy' };
+  if (A.fb[pid]) return A.fb[pid];
+  const v = _pdApValue(pid);
+  if (v === undefined) return { t: A.part[pid] === 'unknown' || _pdApStale() ? '狀態待更新' : '載入中…', k: 'unknown' };
+  if (v === 1 && A.cfgKnown) {
+    if (!A.enabled) return { t: '已選擇，待開啟自動通知', k: 'warn' };
+    if (!A.send) return { t: '已選擇，待開啟通知發送總開關', k: 'warn' };
+    if (!A.complete) return { t: '已選擇，必要設定尚未完整', k: 'warn' };
+  }
+  return { t: '', k: '' };
+}
+function _pdApCellHtml(pid) {
+  const id = Number(pid);
+  return `<td style="padding:8px;text-align:center" class="pd-auto-cell"><label style="display:inline-flex;gap:4px;align-items:center;cursor:pointer;white-space:nowrap"><input type="checkbox" class="pd-auto" data-pid="${id}" disabled aria-describedby="pd-auto-note-${id}" onchange="pdAutoPartToggle(${id}, this.checked, this)"> 參與</label><div class="pd-auto-note" id="pd-auto-note-${id}" role="status" aria-live="polite" style="font-size:11px;line-height:1.3"></div></td>`;
+}
+// 只改屬性與文字，不重建元件（保留焦點）。儲存中以 aria-disabled 鎖定（不使用 disabled，避免鍵盤焦點被移走）；
+// 未知狀態才使用 disabled（無法判斷要送出哪個值）。
+function _pdApPaint(cb, note, pid) {
+  const v = _pdApValue(pid); const busy = !!_pdAuto.ap.busy[pid];
+  if (cb) {
+    const unknown = v === undefined;
+    if (cb.indeterminate !== unknown) cb.indeterminate = unknown;
+    if (cb.checked !== (v === 1)) cb.checked = v === 1;
+    if (cb.disabled !== unknown) cb.disabled = unknown;
+    const ad = busy ? 'true' : 'false';
+    if (cb.getAttribute('aria-disabled') !== ad) { cb.setAttribute('aria-disabled', ad); cb.setAttribute('aria-busy', ad); }
+    const op = busy ? '0.55' : '';
+    if (cb.style.opacity !== op) cb.style.opacity = op;
+  }
+  if (note) {
+    const n = _pdApNote(pid);
+    if (note.textContent !== n.t) note.textContent = n.t;
+    if (note.dataset.k !== n.k) { note.dataset.k = n.k; note.style.color = _PD_AP_COLOR[n.k] || _PD_AP_COLOR['']; }
+  }
+}
+function _pdApRenderRow(pid) {
+  const tr = document.getElementById('pd-row-' + pid); if (!tr) return;
+  _pdApPaint(tr.querySelector('.pd-auto'), tr.querySelector('.pd-auto-note'), Number(pid));
+}
+function _pdApRenderDetail() {
+  const cb = document.getElementById('rn-auto-product'); if (!cb) return;
+  const pid = Number(cb.dataset.pid);
+  if (_pdAuto.openPid !== pid) return; // 已切換到其他商品：不寫入
+  _pdApPaint(cb, document.getElementById('rn-auto-product-note'), pid);
+}
+function _pdApRenderSummary() {
+  const st = document.getElementById('pd-auto-state'); if (!st) return;
+  const A = _pdAuto.ap; const stale = _pdApStale();
+  let html;
+  if (!A.cfgKnown && !stale) html = '載入中…';
+  else {
+    const pend = '<span style="color:#f59e0b">狀態待更新</span>';
+    const ok = A.cfgKnown && !stale;
+    const auto = ok ? (A.enabled ? '<strong style="color:#16a34a">已開啟</strong>' : '<strong>關閉</strong>') : pend;
+    const send = ok ? (A.send ? '<strong style="color:#16a34a">已開啟</strong>' : '<strong style="color:#ef4444">關閉</strong>') : pend;
+    // 分子與分母使用同一個商品列表範圍（列表外的參與商品不計入分子）
+    const rows = A.rows;
+    let sel = `已選擇：${pend}`;
+    if (!stale && A.partKnown && Array.isArray(rows) && rows.every((pid) => _pdApValue(pid) !== undefined)) {
+      sel = `已選擇 <strong>${rows.filter((pid) => _pdApValue(pid) === 1).length}</strong>／${rows.length} 項商品`;
+    }
+    html = `自動通知：${auto}｜通知發送總開關：${send}｜${sel}`;
+    if (ok && !A.complete) html += '｜<span style="color:#ef4444">必要設定尚未完整</span>';
+    if (ok && A.enabled && A.enabledAt) html += `<br>觀測基線建立時間 ${escHtml(fmtDemandTime(String(A.enabledAt).replace(/Z$/, '')))}（台北時間）`; // enabled_at 為 ISO（含 Z）
+    html += '<br>「已選擇」是商品參與設定，不代表目前已符合發送資格或已發送。';
+  }
+  if (st.dataset.h !== html) { st.innerHTML = html; st.dataset.h = html; }
+}
+function _pdApRenderAll() {
+  document.querySelectorAll('#lpm-demand-tbody .pd-auto').forEach((cb) => _pdApRenderRow(Number(cb.dataset.pid)));
+  _pdApRenderDetail();
+  _pdApRenderSummary();
+}
+// 讀取失敗（/snapshot 失敗或缺 auto、設定 GET 失敗、確認 GET 失敗／逾時）：只有在沒有更新的成功讀取已套用時才標成待更新；
+// 不清除最後成功資料（勾選保留，不顯示 0／0）
+function _pdApReadFail(ctx) {
+  const A = _pdAuto.ap;
+  if (!ctx || (ctx.gen != null && ctx.gen !== A.gen)) return;
+  const rseq = ctx.rseq || 0;
+  if (rseq > A.gseq && rseq > A.errSeq) { A.err = true; A.errSeq = rseq; }
+  _pdApRenderAll();
+}
+// 套用伺服器讀取結果（/snapshot 的 auto、設定 GET、確認 GET）。ctx.rseq＝發出時取的讀取序號；rowIds＝同一回應的列表商品
+//   - 身分：gen 不符 → 不套用
+//   - 全店欄位與參與集合：rseq 必須新於已套用的 gseq；另沿用 _pdMutBlocks('autocfg'／'notify')
+//   - 各商品：儲存中（busy）或本頁寫入在讀取後發生（_pdMutBlocks）→ 跳過且不更新該商品序號；否則 rseq 必須新於該商品的 pseq
+function _pdApApply(auto, err, ctx, rowIds) {
+  const A = _pdAuto.ap;
+  ctx = ctx || { mutSeq: _pdAuto.mut.seq };
+  if (ctx.gen != null && ctx.gen !== A.gen) return;
+  if (ctx.rseq == null) ctx.rseq = ++A.readSeq;
+  const rseq = ctx.rseq;
+  if (!auto || typeof auto !== 'object') { void err; _pdApReadFail(ctx); return; }
+  const set = new Set((auto.participating_product_ids || []).map(Number));
+  if (rseq > A.gseq) {
+    A.gseq = rseq;
+    if (rseq > A.errSeq) A.err = false;
+    if (!_pdMutBlocks('autocfg', ctx)) { A.enabled = !!auto.enabled; A.enabledAt = auto.enabled_at || null; }
+    if (!_pdMutBlocks('notify', ctx)) A.send = !!auto.send_enabled;
+    A.complete = !!auto.config_complete;
+    A.cfgKnown = A.enabled !== null && A.send !== null;
+    A.partSet = set; A.partKnown = true;
+    const chk = document.getElementById('pd-set-auto');
+    if (chk && !_raBusy && !_pdMutBlocks('autocfg', ctx) && document.activeElement !== chk) chk.checked = !!auto.enabled;
+  }
+  const ids = new Set([...(rowIds || []), ...(A.rows || []), ...Object.keys(A.part).map(Number), ...set]);
+  for (const pid of ids) {
+    if (A.busy[pid] || _pdMutBlocks('auto:' + pid, ctx)) continue;
+    if (rseq <= (A.pseq[pid] || 0)) continue;
+    if (A.part[pid] === 'unknown') delete A.fb[pid]; // 先前無法確認的商品已取得確定值
+    A.part[pid] = set.has(pid) ? 1 : 0; A.pseq[pid] = rseq;
+  }
+  _pdApRenderAll();
+}
+async function pdAutoPartToggle(pid, on, el) {
+  pid = Number(pid);
+  const A = _pdAuto.ap;
+  const prev = _pdApValue(pid);
+  // 同商品儲存中（另一個入口）或狀態未知：不送出，畫面維持目前狀態
+  if (A.busy[pid] || prev === undefined) { if (el) el.checked = prev === 1; _pdApRenderAll(); return; }
+  const want = on ? 1 : 0;
+  const gen = A.gen, owner = _pdOwnerKey(), key = 'auto:' + pid;
+  const op = { want, phase: 'save' }; // 本操作的識別：收尾只清除自己的 busy
+  const live = () => _pdAuto.ap.gen === gen && _pdOwnerKey() === owner;
+  A.busy[pid] = op; delete A.fb[pid];
+  _pdMutBegin(key);
+  _pdApRenderAll();
+  let outcome = 'unknown', msg = '', serverVal, valSeq = 0;
+  try {
+    const r1 = await _pdApTimed(async (signal) => {
+      const res = await apiFetch(`/api/product-demand-admin/restock/auto/products/${pid}`, { method: 'PATCH', body: JSON.stringify({ enabled: !!want }), signal });
+      if (!res || typeof res.json !== 'function') return { fail: (res && res.body && res.body.message) || (res && res.status === 401 ? '登入已失效' : '沒有權限') };
+      let j = null; try { j = await res.json(); } catch { j = null; }
+      return { j };
+    }, PD_AP_SAVE_TIMEOUT_MS);
+    if (r1.value && r1.value.fail) { outcome = 'fail'; msg = r1.value.fail; }
+    else if (r1.value) {
+      const j = r1.value.j;
+      if (j && j.success && j.data) { outcome = 'ok'; serverVal = Number(j.data.restock_auto_notify) === 1 ? 1 : 0; valSeq = ++_pdAuto.ap.readSeq; }
+      else if (j && j.success === false) { outcome = 'fail'; msg = j.message || '儲存失敗'; }
+      else outcome = 'unknown'; // 回應無法解析（例如代理逾時頁）：伺服器可能已完成
+    } else outcome = 'unknown';  // 逾時（15 秒）或網路中斷：伺服器可能已完成
+    // 逾時／中斷：只重新讀取確認（10 秒上限），不重送 PATCH
+    if (outcome === 'unknown' && live()) {
+      op.phase = 'confirm'; _pdApRenderAll();
+      const cctx = { mutSeq: _pdAuto.mut.seq, owner, gen, rseq: ++_pdAuto.ap.readSeq };
+      const r2 = await _pdApTimed(async (signal) => {
+        const res = await apiFetch('/api/product-demand-admin/restock/auto', { cache: 'no-store', signal });
+        if (!res || typeof res.json !== 'function') return null;
+        return await res.json();
+      }, PD_AP_CONFIRM_TIMEOUT_MS);
+      const j2 = r2.value;
+      if (j2 && j2.success && j2.data && live()) {
+        const norm = _pdApNorm(j2.data);
+        _pdApApply(norm, '', cctx); // 全店欄位與其他商品依讀取序號套用；本商品仍在 busy → 跳過，於下方處理
+        serverVal = norm.participating_product_ids.includes(pid) ? 1 : 0; valSeq = cctx.rseq; outcome = 'confirmed';
+      } else { outcome = 'unconfirmed'; if (live()) _pdApReadFail(cctx); }
+    }
+    if (!live()) return; // 換店／換帳號／登出後：舊回應不寫入目前畫面
+    const P = _pdAuto.ap;
+    if (outcome === 'ok') { P.fb[pid] = { t: '已儲存', k: 'ok' }; P.part[pid] = serverVal; P.pseq[pid] = Math.max(P.pseq[pid] || 0, valSeq); }
+    else if (outcome === 'fail') { P.fb[pid] = { t: '儲存失敗：' + msg, k: 'err' }; P.part[pid] = prev; showToast('恢復販售通知設定未儲存：' + msg, 'error'); }
+    else if (outcome === 'confirmed') {
+      if (valSeq > (P.pseq[pid] || 0)) { P.part[pid] = serverVal; P.pseq[pid] = valSeq; }
+      const cur = P.part[pid] === 1 || P.part[pid] === 0 ? P.part[pid] : serverVal;
+      P.fb[pid] = cur === want ? { t: '已儲存（已重新確認）', k: 'ok' } : { t: '未儲存，已顯示伺服器目前設定', k: 'err' };
+    } else {
+      // 無法確認：保留未知（不當成未參與），等待下一次成功讀取
+      P.part[pid] = 'unknown';
+      P.fb[pid] = { t: '暫時無法確認，將重新更新狀態', k: 'err', sticky: true };
+    }
+    const fbRef = P.fb[pid];
+    if (!fbRef.sticky) setTimeout(() => { if (_pdAuto.ap.gen === gen && _pdAuto.ap.fb[pid] === fbRef) { delete _pdAuto.ap.fb[pid]; _pdApRenderAll(); } }, fbRef.k === 'ok' ? 2500 : 8000);
+  } finally {
+    if (_pdAuto.ap.gen === gen && _pdAuto.ap.busy[pid] === op) delete _pdAuto.ap.busy[pid];
+    _pdMutEnd(key);
+    if (live()) { _pdApRenderAll(); pdAutoRefreshNow('mutation'); }
+  }
+}
+async function saveDemandSettings() {
+  const enabled = !!document.getElementById('pd-set-enabled')?.checked;
+  const ttl = Number(document.getElementById('pd-set-ttl')?.value || 30);
+  const smEl = document.getElementById('pd-set-subscribe-mode');
+  const subscribe_mode = smEl && smEl.value === 'register_subscribe' ? 'register_subscribe' : 'opt_in';
+  const rev = _pdAuto.settingsRev; // 這次送出的內容對應的編輯版本
+  _pdMutBegin('settings');
+  try {
+    const res = await apiFetch('/api/product-demand-admin/settings', { method: 'PATCH', body: JSON.stringify({ enabled, ttl_days: ttl, subscribe_mode }) });
+    const json = await res.json();
+    if (!json.success) throw new Error(json.message || '儲存失敗');
+    // C4.3：只有送出後沒有新編輯時才清除未儲存狀態；否則保留最新輸入，等使用者再次儲存
+    if (_pdAuto.settingsRev === rev) _pdAuto.settingsDirty = false;
+    showToast('補貨登記設定已儲存', 'success');
+  } catch (e) { showToast(e.message || '儲存失敗', 'error'); }
+  finally { _pdMutEnd('settings'); }
+  pdAutoRefreshNow('mutation');
+}
+function _pdCloseDetailBox() {
+  const A = _pdAuto;
+  A.openPid = null; A.detailEpoch++; A.fastPoll = false;
+  _rn.gen++; _rn.optSeq++; _rn.pvSeq++; _rn.opt = null; _rn.optKey = ''; _rn.optInflight = false;
+  const box = document.getElementById('lpm-demand-detail');
+  if (box) { box.style.display = 'none'; box.innerHTML = ''; }
+}
+function closeDemandDetail() { _pdCloseDetailBox(); }
+// 展開商品明細：建立一次骨架（含通知面板），之後由自動更新局部套用數字、明細列與批次
+function openDemandDetail(pid) {
+  const box = document.getElementById('lpm-demand-detail');
+  if (!box) return;
+  const A = _pdAuto;
+  A.openPid = Number(pid); A.detailEpoch++; A.fastPoll = false;
+  box.style.display = 'block';
+  box.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+        <strong id="pd-detail-head">載入中…</strong>
+        <button class="btn-secondary" style="font-size:12px;padding:3px 10px" onclick="closeDemandDetail()">關閉明細</button></div>
+      <table id="pd-detail-table" style="width:100%;border-collapse:collapse;font-size:12px">
+        <thead><tr><th style="text-align:left;padding:4px">會員</th><th style="padding:4px">份數</th><th style="padding:4px">取餐偏好</th><th style="padding:4px">狀態</th><th style="padding:4px">補貨通知同意</th><th style="padding:4px">登記時間</th><th style="padding:4px">更新時間</th><th style="padding:4px">有效期限</th></tr></thead>
+        <tbody></tbody></table>
+      ${restockPanelHtml({ product_id: Number(pid) })}`;
+  _rnWirePanel(pid);
+  _pdApRenderDetail(); // C6.1 列表操作優化：明細勾選立即依共用參與狀態顯示（未知時為載入狀態）
+  if (_pdTabActive()) pdAutoRefreshNow('open');
+}
+function _pdDetailRowsHtml(d) {
+  return d.rows.length ? d.rows.map(r => `<tr style="border-top:1px solid var(--border,#334155)">
+          <td style="padding:4px">${escHtml(r.member_display_name || '')} <span style="color:var(--text-muted,#64748b)">${escHtml(r.member)}</span></td>
+          <td style="padding:4px;text-align:center">${r.desired_qty}${(Number(r.settled_qty) || Number(r.reserved_qty)) ? `<br><span class="pd-row-settle" style="font-size:11px;color:var(--text-muted,#64748b)">已完成 ${Number(r.settled_qty) || 0}・訂購中 ${Number(r.reserved_qty) || 0}${r.status === 'active' ? `・尚待購買 ${Number(r.to_buy_qty) || 0}` : ''}</span>` : ''}</td>
+          <td style="padding:4px;text-align:center">${escHtml(_PD_PREF_LABEL[r.fulfillment_pref] || r.fulfillment_pref)}</td>
+          <td style="padding:4px;text-align:center">${escHtml(_PD_ROW_STATUS[r.status] || r.status)}</td>
+          <td style="padding:4px;text-align:center">${escHtml(_PD_CONSENT_LABEL[r.notify_consent] || '—')}${r.restock_notify === 'accepted' ? '<br><span style="font-size:11px;color:#16a34a">LINE 已受理通知</span>' : (r.restock_notify === 'in_progress' ? '<br><span style="font-size:11px;color:#f59e0b">通知處理中</span>' : '')}</td>
+          <td style="padding:4px;text-align:center">${escHtml(fmtDemandTime(r.created_at))}</td>
+          <td style="padding:4px;text-align:center">${escHtml(fmtDemandTime(r.updated_at))}</td>
+          <td style="padding:4px;text-align:center">${escHtml(fmtDemandTime(r.expires_at))}</td></tr>`).join('') : '<tr><td colspan="8" style="padding:10px;text-align:center;color:var(--text-muted,#64748b)">尚無登記</td></tr>';
+}
+function _pdApplyDetail(d, err) {
+  const head = document.getElementById('pd-detail-head');
+  const tbody = document.querySelector('#pd-detail-table tbody');
+  if (!head || !tbody) return;
+  if (!d) { _pdSetText(head, err === 'PRODUCT_NOT_FOUND' ? '商品已不存在' : '明細載入失敗'); if (tbody.dataset.h !== '') { tbody.innerHTML = ''; tbody.dataset.h = ''; } return; }
+  const _sub = _pdQtySubText(d); // C6.2：份數拆分（只有出現訂單連動時才顯示）
+  _pdSetText(head, `${d.product.name}：有效登記 ${d.active_users} 人、期望 ${d.total_qty} 份${_sub ? `（${_sub}）` : ''}`);
+  const html = _pdDetailRowsHtml(d);
+  if (tbody.dataset.h !== html) { tbody.innerHTML = html; tbody.dataset.h = html; }
+}
+
+// ── R54.4／MBV2-HF1-C4：LINE 補貨通知（店家手動：選商品 → 選取餐方式與日期 → 伺服器計算名單 → 預覽 → 確認發送）──
+// 名單只由伺服器計算；發送使用伺服器保存的預覽批次。狀態「LINE 已受理」不代表顧客已收到或已讀。
+const _PD_CONSENT_LABEL = { granted: '已同意', revoked: '已撤回', reconfirm_required: '需重新確認', expired: '週期已結束', none: '—' };
+const _RN_EXCL_LABEL = {
+  already_notified: '本週期已通知（LINE 已受理）', possibly_notified: '本週期已有送出紀錄（結果待確認），不再以其他 key 發送', in_other_batch: '已在其他批次處理', no_consent: '未同意通知', consent_revoked: '已撤回同意',
+  consent_reconfirm_required: '同意需重新確認（匯入／舊版）', expired: '登記已過期', cancelled: '登記已取消', not_active: '登記非有效',
+  not_friend: '非好友或已封鎖', friend_unknown: '好友狀態不明', member_not_found: '會員資料不存在', pref_mismatch: '取餐偏好不符',
+  product_not_orderable: '商品在所選日期／方式不可訂購', config_incomplete: '通知未啟用或設定不完整',
+  collect_disabled: '商品已關閉補貨登記收集', link_mismatch: '連結／店別設定與目前不符（已作廢，請重新預覽）', retry_window_expired: '已超過重試期限',
+};
+const _RN_BATCH_STATUS = { previewed: '已預覽（尚未發送）', sending: '發送中', paused: '已暫停（待店家續送）', completed: '已完成', cancelled: '已取消', expired: '預覽已逾時' };
+const _RN_DEL_STATUS = { pending: '待發送', sending: '發送中', retry_wait: '待重試', held: '暫停（未受理）', accepted: 'LINE 已受理', unknown: '結果待確認', failed: '失敗', blocked: '發送前已擋下', excluded: '排除', cancelled: '已取消' };
+const _RN_PAUSE = { auto_disabled: '自動通知已關閉（未送出項目已暫停；可由店家明確續送接手）', auto_epoch_stale: '自動通知曾關閉後重新開啟，舊批次不再自動發送（未送出項目已暫停並釋放名額；可由店家明確續送接手）', auto_product_not_participating: '商品已退出自動通知，舊批次不再自動發送（未送出項目已暫停；可由店家明確續送接手）', auto_product_version_stale: '商品曾退出後重新加入自動通知，舊批次不再自動發送（未送出項目已暫停；可由店家明確續送接手）', auto_version_unproven: '無法確認此自動批次的版本（升級前資料），不自動續送；請確認後由店家明確續送', auto_event_mismatch: '自動批次與觸發事件不一致，已停止自動發送', auto_imported: '由備份匯入，須確認後續送', preview_expired: '預覽已逾時，未發送（不會自動重建預覽）', legacy_unverified: '升級前留下的未確認預覽，無法確認版本，已停止（不會自動發送）', server_restart: '服務曾重新啟動，請確認後續送', retry_pending: '尚有待重試項目', auth_error: 'LINE 權杖錯誤', monthly_limit: 'LINE 訊息額度已用完', not_configured: 'LINE 權杖未設定', send_disabled: '通知發送已關閉', config_incomplete: '必要設定不完整', imported: '由備份匯入，須確認後續送', worker_error: '執行錯誤', link_mismatch: '連結或店別設定與目前不符，已停止：未送出項目已作廢，請重新預覽；已送出或結果不明者保留紀錄、不補送' };
+function _rnTodayTaipei() { return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()); }
+// ── R54.4／MBV2-HF1-C6：恢復販售自動補貨通知（後台）──
+const _RA_REASON = {
+  auto_disabled: '自動通知已關閉', auto_reenabled_new_baseline: '自動通知曾關閉後重新開啟（新基線，不追發）', event_stale: '事件過久未處理，不再發送',
+  send_disabled: '補貨通知發送總開關關閉', config_incomplete: '必要設定不完整', product_missing: '商品已不存在', product_not_participating: '商品未參與自動通知',
+  no_eligible_recipient: '沒有合格且同意的登記', collect_disabled: '商品已關閉補貨登記收集', no_mode_sendable: '沒有可發送的取餐方式',
+  // C6.1
+  product_version_stale: '商品曾退出後重新加入自動通知（新基線，不追發）', auto_epoch_stale: '自動通知曾關閉後重新開啟（舊批次不再自動發送）',
+  auto_product_not_participating: '商品已退出自動通知', auto_product_version_stale: '商品曾退出後重新加入自動通知（舊批次不再自動發送）',
+  auto_version_unproven: '無法確認版本（升級前資料）', preview_expired: '預覽已逾時（不重建預覽）', link_mismatch: '連結或店別設定與預覽時不符',
+  legacy_event_unverified: '升級前留下的事件無法確認版本，待店家確認（未自動發送）', legacy_preview_unverified: '升級前留下的未確認預覽無法確認版本，待店家確認（未自動發送）',
+  legacy_unverified: '升級前資料無法確認版本', no_eligible_recipient_at_confirm: '確認時已沒有合格登記（0 則）',
+};
+const _RA_STATUS = { queued: '排隊中', processing: '處理中', completed: '已建立通知批次', skipped: '未發送', cancelled: '已取消', failed: '處理失敗', needs_review: '待店家確認（未自動發送）' };
+const _RA_SRC = { line_settings: 'LINE 商品設定', line_status: 'LINE 販售狀態', product_enabled: '商品上架', bulk_reset_sold_out_today: '重置今日完售（批量）' };
+let _raBusy = false;
+function _raReasonText(r) {
+  const s = String(r || '');
+  if (!s) return '';
+  if (_RA_REASON[s]) return _RA_REASON[s];
+  if (s.startsWith('date_not_orderable:')) return '供應日期已不可訂購（' + s.slice(19) + '）';
+  return s.split(',').map((x) => _RA_REASON[x] || x).join('、');
+}
+async function rnAutoLoad() {
+  // C6.1 列表操作優化：開關與參與狀態改由共用流程套用（較早發出的讀取不覆蓋稍後成功的儲存；換身分後不寫入）；
+  //   摘要（#pd-auto-state）統一由 _pdApRenderSummary 顯示，分子分母使用同一個商品列表範圍。
+  // C6.1 UI 時序補修：發出時取讀取序號（與 /snapshot、確認 GET 共用）；較舊的回應（含失敗）不覆蓋已套用的較新資料
+  const ctx = { mutSeq: _pdAuto.mut.seq, owner: _pdOwnerKey(), gen: _pdAuto.ap.gen, rseq: ++_pdAuto.ap.readSeq };
+  const stillMine = () => _pdOwnerKey() === ctx.owner && _pdAuto.ap.gen === ctx.gen;
+  try {
+    const res = await apiFetch('/api/product-demand-admin/restock/auto', { cache: 'no-store' });
+    if (!res || typeof res.json !== 'function') { if (stillMine()) _pdApReadFail(ctx); return; }
+    const j = await res.json();
+    if (!stillMine()) return;
+    if (!j.success) { _pdApReadFail(ctx); return; }
+    const c = j.data;
+    _pdApApply(_pdApNorm(c), '', ctx);
+    const ru = document.getElementById('pd-auto-rules');
+    if (ru) ru.innerHTML = ['trigger', 'modes', 'date', 'not_triggered', 'consent', 'master_switch', 'baseline'].map((k) => `・${escHtml(c.rules[k])}`).join('<br>') + '<br>・狀態「LINE 已受理」只代表 LINE API 已受理，不代表顧客已收到或已讀。';
+  } catch (e) { if (stillMine()) _pdApReadFail(ctx); /* 讀取失敗不影響其他功能 */ }
+}
+async function rnAutoToggle(on, el) {
+  if (on && !confirm('開啟「恢復販售時自動發送補貨通知」？\n\n・只對勾選參與的商品生效（預設不參與）\n・只在店家明確恢復販售或增加可售額度、使商品變為可訂購時發送\n・供應日期為各取餐方式的最近可訂購日期（伺服器依台北時間、截止時間、行事曆、休息日、預訂範圍與額度計算）\n・開啟時只建立觀測基線，目前已可售的商品不會追發\n・仍需開啟「補貨通知發送」總開關')) { if (el) el.checked = false; return; }
+  _raBusy = true; if (el) el.disabled = true;
+  _pdMutBegin('autocfg'); // C6.1 列表操作優化：儲存期間較早發出的讀取不覆蓋全店開關
+  const gen = _pdAuto.ap.gen;
+  try {
+    const res = await apiFetch('/api/product-demand-admin/restock/auto', { method: 'PATCH', body: JSON.stringify({ enabled: !!on }) });
+    if (!res || typeof res.json !== 'function') throw new Error((res && res.body && res.body.message) || '儲存失敗');
+    const j = await res.json();
+    if (!j.success) throw new Error(j.message || '儲存失敗');
+    if (_pdAuto.ap.gen === gen && j.data) { const A = _pdAuto.ap; A.enabled = !!j.data.enabled; A.enabledAt = j.data.enabled_at || null; _pdApRenderAll(); }
+    showToast(on ? '已開啟恢復販售自動通知（已建立觀測基線）' : `已關閉恢復販售自動通知${j.data.cancelled_events ? `（取消 ${j.data.cancelled_events} 筆未處理事件）` : ''}；執行中的自動批次會在下一筆送出前暫停`, 'success');
+  } catch (e) { showToast(e.message || '儲存失敗', 'error'); if (el) el.checked = !on; }
+  finally { _raBusy = false; if (el) el.disabled = false; _pdMutEnd('autocfg'); rnAutoLoad(); pdAutoRefreshNow('mutation'); }
+}
+// C6.1 列表操作優化：明細的參與勾選與列表共用同一份狀態（不再為每次開啟明細另送 GET）；
+//   參與狀態隨既有自動更新（/snapshot）一併讀取。保留舊函式名稱供既有呼叫。
+function rnAutoProductState(pid) { void pid; _pdApRenderDetail(); }
+function rnAutoProduct(pid, on, el) { return pdAutoPartToggle(pid, on, el); }
+async function rnAutoEvents() {
+  const box = document.getElementById('pd-auto-events'); if (!box) return;
+  try {
+    const res = await apiFetch('/api/product-demand-admin/restock/auto/events?limit=30');
+    const j = await res.json(); if (!j.success) throw new Error(j.message || '');
+    box.innerHTML = j.data.length ? `<table style="width:100%;border-collapse:collapse;font-size:11px"><thead><tr><th style="text-align:left">觸發時間</th><th>商品</th><th>觸發來源</th><th>日期／取餐方式</th><th>狀態</th><th>結果與原因</th></tr></thead><tbody>${j.data.map((e) => `<tr data-event="${escHtml(e.event_uuid)}" style="border-top:1px solid var(--border,#334155)">
+      <td>${escHtml(fmtDemandTime(e.created_at))}</td><td>${escHtml(e.product_name)}</td><td>${escHtml(_RA_SRC[e.trigger_source] || e.trigger_source)}</td>
+      <td>${e.modes.map((m) => `${escHtml(m.date)}・${m.mode === 'delivery' ? '外送' : '外帶自取'}`).join('<br>')}</td>
+      <td>${escHtml(_RA_STATUS[e.status] || e.status)}</td>
+      <td>${escHtml(_raReasonText(e.reason))}${(e.details || []).map((d) => `<div>${d.mode === 'delivery' ? '外送' : '外帶'}：${d.result === 'batch' || d.result === 'existing_batch' ? `已排入 ${Number(d.queued || 0)} 位、排除 ${Number(d.excluded || 0)}` : escHtml(_raReasonText(d.reason))}${d.exclusions && Object.keys(d.exclusions).length ? '（' + Object.entries(d.exclusions).map(([k, v]) => escHtml((_RN_EXCL_LABEL[k] || k) + ' ' + v)).join('、') + '）' : ''}</div>`).join('')}</td></tr>`).join('')}</tbody></table>` : '<div style="color:var(--text-muted,#64748b)">尚無自動通知紀錄</div>';
+  } catch (e) { box.textContent = '紀錄載入失敗'; }
+}
+async function pdExportCsv(type) {
+  const qs = new URLSearchParams({ type: type === 'summary' ? 'summary' : 'details' });
+  const st = document.getElementById('pd-export-status')?.value || ''; if (st && type !== 'summary') qs.set('status', st);
+  const f = document.getElementById('pd-export-from')?.value || ''; if (f) qs.set('from', f);
+  const t = document.getElementById('pd-export-to')?.value || ''; if (t) qs.set('to', t);
+  if (type === 'summary' && st === 'active') qs.set('only_active', '1');
+  try {
+    const res = await apiFetch('/api/product-demand-admin/export.csv?' + qs.toString());
+    if (!res.ok) throw new Error('匯出失敗');
+    const blob = await res.blob();
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+    a.download = (type === 'summary' ? '補貨需求統計' : '補貨需求明細') + '-' + _rnTodayTaipei().replace(/-/g, '') + '.csv';
+    document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+    showToast(`已匯出 ${res.headers.get('X-Export-Rows') || 0} 筆${res.headers.get('X-Export-Truncated') ? '（已達上限，請縮小篩選範圍）' : ''}`, 'success');
+  } catch (e) { showToast(e.message || '匯出失敗', 'error'); }
+}
+async function loadRestockCapability() {
+  const box = document.getElementById('pd-restock-cap');
+  if (!box) return;
+  // C4.2：通知能力隨自動更新（/snapshot）一併讀取與套用；保留此函式名稱供既有呼叫
+  pdAutoRefreshNow('manual');
+}
+async function saveRestockSendEnabled(on) {
+  const chk = document.getElementById('pd-set-notify');
+  _pdMutBegin('notify');
+  if (chk) chk.disabled = true;
+  try {
+    const res = await apiFetch('/api/product-demand-admin/restock/settings', { method: 'PATCH', body: JSON.stringify({ send_enabled: !!on }) });
+    const json = await res.json();
+    if (!json.success) throw new Error(json.message || '儲存失敗');
+    showToast(on ? '已開啟 LINE 補貨通知發送' : '已關閉 LINE 補貨通知發送', 'success');
+  } catch (e) { showToast(e.message || '儲存失敗', 'error'); if (chk) chk.checked = !on; }
+  finally { if (chk) chk.disabled = false; _pdMutEnd('notify'); }
+  pdAutoRefreshNow('mutation');
+}
+function restockPanelHtml(prod) {
+  // C4.5：日期預設空白，待伺服器回傳可供應日期後才預選（不依操作電腦的日期）
+  setTimeout(() => { try { rnAutoProductState(prod.product_id); } catch (e) {} }, 0); // C6.1：依共用狀態顯示（未知時為載入狀態）
+  return `<div id="rn-panel" data-pid="${prod.product_id}" style="margin-top:14px;padding:12px;border:1px solid var(--border,#334155);border-radius:10px">
+    <div style="font-size:12px;margin-bottom:8px"><label style="display:inline-flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" id="rn-auto-product" data-pid="${prod.product_id}" disabled aria-describedby="rn-auto-product-note" onchange="rnAutoProduct(${prod.product_id}, this.checked, this)"> 🤖 此商品參與「恢復販售自動通知」</label>
+      <span id="rn-auto-product-note" role="status" aria-live="polite" style="color:var(--text-muted,#64748b);margin-left:6px">載入中…</span>
+      <div style="color:var(--text-muted,#64748b);margin-top:2px">與商品列表「恢復販售通知」欄是同一個設定。勾選只儲存參與設定，不會立即發送。</div></div>
+    <div style="font-weight:700;margin-bottom:8px">🔔 補貨通知（店家手動發送）</div>
+    <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;font-size:13px">
+      <label>取餐方式 <select id="rn-mode" class="form-input" style="width:auto"><option value="takeout">外帶自取</option><option value="delivery">外送</option></select></label>
+      <label>供應日期 <input type="date" id="rn-date" class="form-input" style="width:auto" value=""></label>
+      <button class="btn-secondary" id="rn-preview-btn" style="font-size:12px;padding:4px 12px" disabled onclick="restockPreview(${prod.product_id})">預覽通知</button>
+    </div>
+    <div id="rn-date-msg" role="status" aria-live="polite" style="font-size:12px;margin-top:6px;color:var(--text-muted,#64748b)">檢查可供應日期中…</div>
+    <div style="font-size:11px;color:var(--text-muted,#64748b);margin-top:6px">名單由伺服器依最新登記、同意、好友狀態與販售規則計算。此區為手動發送：須由店家預覽並按「確認發送」才會發送。另外，商品已勾選「恢復販售通知」且全店自動通知與發送總開關都已開啟時，店家恢復販售或增加可售額度、使商品變為可訂購，系統會依自動通知的資格與規則另行發送；未參與自動通知的商品，修改庫存或狀態不會自動發送。登記與通知都不建立訂單、不保留商品。</div>
+    <div id="rn-preview" style="margin-top:10px"></div>
+    <div id="rn-batches" style="margin-top:10px"></div>
+  </div>`;
+}
+// ── R54.4／MBV2-HF1-C4.5：選擇日期時立即防呆 ──
+//   - 以伺服器（Asia/Taipei）的唯讀日期檢查為準（GET /restock/date-options；不建立批次、不寫入）；一次取得今天起到
+//     可預訂範圍結束的每日結果，之後選日期在本機比對，不逐日查詢。規則與預覽／確認／每筆發送相同（evaluateProductOrderability）。
+//   - 初次開啟依規則預選第一個可供應日期；之後使用者選的日期失效時只提示重新選擇，不在背景改掉。
+//   - 檢查中、空白或無效日期時停用「預覽通知」；更換日期／商品／取餐方式立即讓舊預覽與確認按鈕失效，晚到的舊回應不得恢復。
+//   - 跨午夜或回到頁面：隨既有自動更新（不另開輪詢、不重疊）最多每分鐘重讀一次，更新日期限制並重新檢查，保留其他輸入。
+const _rn = { pid: null, gen: 0, optSeq: 0, opt: null, optKey: '', optAt: 0, optInflight: false, userPicked: false, pvSeq: 0, pvKey: '' };
+const RN_OPT_MAX_AGE_MS = 60000;
+const _RN_DATE_REASON = {
+  date_in_past: '此日期已過，請選擇其他供應日期',
+  cutoff_sold_out: '今日已超過接單時間', no_slots_today: '今日已超過接單時間', sale_window_ended: '今日販售時段已結束',
+  closed_day: '此日期為店休日', calendar_closed: '此日期為特殊休假日', today_closed: '今日 LINE 點餐休息', calendar_mode_closed: '此日期此取餐方式暫停服務',
+  future_date_not_open: '此日期未開放預訂', mode_closed: '此取餐方式目前關閉', line_disabled: 'LINE 點餐目前暫停',
+  preorder_limit_exceeded: '超出可預訂範圍', invalid_date: '日期格式不正確',
+};
+function _rnFmtDate(ymd) {
+  const [y, m, d] = String(ymd || '').split('-').map(Number);
+  if (!y) return '';
+  const w = ['日', '一', '二', '三', '四', '五', '六'][new Date(Date.UTC(y, m - 1, d)).getUTCDay()];
+  return `${m}/${d}（週${w}）`;
+}
+function _rnKey(pid, mode) { return `${pid}|${mode}`; }
+function _rnInputs() {
+  const m = document.getElementById('rn-mode'), d = document.getElementById('rn-date'), panel = document.getElementById('rn-panel');
+  return { pid: panel ? Number(panel.dataset.pid) : null, mode: m ? m.value : '', date: d ? d.value : '' };
+}
+// 舊預覽、確認按鈕一律失效（日期、商品、取餐方式改變）
+function _rnInvalidatePreview() {
+  _rn.pvSeq++; _rn.pvKey = '';
+  const out = document.getElementById('rn-preview'); if (out) out.innerHTML = '';
+}
+// 依目前輸入與已取得的日期檢查結果更新提示與「預覽通知」按鈕
+function _rnEvaluate() {
+  const btn = document.getElementById('rn-preview-btn'), msg = document.getElementById('rn-date-msg'), din = document.getElementById('rn-date');
+  if (!btn || !msg || !din) return { ok: false };
+  const inp = _rnInputs();
+  const o = _rn.opt;
+  const setMsg = (html, color) => { if (msg.dataset.h !== html) { msg.innerHTML = html; msg.dataset.h = html; } msg.style.color = color || 'var(--text-muted,#64748b)'; };
+  if (!o || _rn.optKey !== _rnKey(inp.pid, inp.mode)) { btn.disabled = true; setMsg(_rn.optInflight ? '檢查可供應日期中…' : '尚未取得可供應日期，請稍候或重新整理。'); return { ok: false }; }
+  if (din.min !== o.range.from) din.min = o.range.from;
+  if (din.max !== o.range.to) din.max = o.range.to;
+  const next = (after) => o.dates.find(x => x.ok && (!after || x.date > after));
+  const nextHint = (after) => { const n = next(after); return n ? `　下一個可供應日期：<strong>${escHtml(_rnFmtDate(n.date))}</strong> <button type="button" class="btn-secondary" id="rn-use-next" data-date="${escHtml(n.date)}" style="font-size:11px;padding:1px 8px">改選此日期</button>` : '　目前沒有可供應的日期。'; };
+  if (!inp.date) { btn.disabled = true; setMsg(`請選擇供應日期。${nextHint('')}`); return { ok: false }; }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(inp.date)) { btn.disabled = true; setMsg('⚠ 日期格式不正確，請重新選擇。', '#ef4444'); return { ok: false }; }
+  let r = o.dates.find(x => x.date === inp.date);
+  if (!r) {
+    if (inp.date < o.range.from) r = { ok: false, reason: 'date_in_past', message: '' };
+    else if (o.checked && o.checked.date === inp.date) r = o.checked;
+    else r = { ok: false, reason: 'preorder_limit_exceeded', message: `可預訂到 ${o.range.to}` };
+  }
+  if (r.ok) { btn.disabled = false; setMsg(`✓ ${escHtml(_rnFmtDate(inp.date))} 可供應（${r.notice_kind === 'preorder' ? '開放預購' : '恢復供應'}）。`, '#16a34a'); return { ok: true }; }
+  btn.disabled = true;
+  const head = _RN_DATE_REASON[r.reason] || '此日期不可供應';
+  const detail = r.message && r.message !== head ? `（${escHtml(r.message)}）` : '';
+  setMsg(`⚠ ${escHtml(head)}${detail}${nextHint(r.reason === 'date_in_past' ? '' : inp.date)}`, '#ef4444');
+  return { ok: false };
+}
+// 讀取日期檢查（唯讀）。同一時間只有一個請求；較早請求或已換商品／取餐方式的回應一律丟棄。
+async function _rnLoadOptions(reason) {
+  const inp = _rnInputs();
+  if (inp.pid == null || !inp.mode) return;
+  if (_rn.optInflight && reason !== 'change') return; // 背景更新不重疊
+  const key = _rnKey(inp.pid, inp.mode), my = ++_rn.optSeq, gen = _rn.gen, owner = _pdOwnerKey();
+  _rn.optInflight = true;
+  if (_rn.optKey !== key) { _rn.opt = null; _rn.optKey = key; }
+  _rnEvaluate();
+  let data = null;
+  try {
+    const q = `product_id=${encodeURIComponent(inp.pid)}&fulfillment_mode=${encodeURIComponent(inp.mode)}${inp.date ? '&date=' + encodeURIComponent(inp.date) : ''}`;
+    const res = await apiFetch('/api/product-demand-admin/restock/date-options?' + q, { cache: 'no-store' });
+    const json = await res.json();
+    if (json && json.success) data = json.data;
+  } catch (e) { data = null; }
+  if (my !== _rn.optSeq || gen !== _rn.gen || owner !== _pdOwnerKey()) return; // 較早或已失效的回應
+  _rn.optInflight = false;
+  const now = _rnInputs();
+  if (_rnKey(now.pid, now.mode) !== key) return;
+  if (!data) { _rnEvaluate(); return; }
+  _rn.opt = data; _rn.optAt = Date.now();
+  const din = document.getElementById('rn-date');
+  // 初次開啟（使用者尚未自行選擇）：依規則預選第一個可供應日期
+  if (din && !_rn.userPicked && !din.value && data.first_available) din.value = data.first_available;
+  _rnEvaluate();
+}
+// 自動更新每一輪呼叫：資料過舊（跨午夜、截止時間經過）才重讀，最多每分鐘一次
+function _rnMaybeRefresh() {
+  if (!document.getElementById('rn-panel')) return;
+  if (!_rn.optInflight && Date.now() - _rn.optAt > RN_OPT_MAX_AGE_MS) _rnLoadOptions('tick');
+}
+function _rnWirePanel(pid) {
+  _rn.gen++; _rn.pid = Number(pid); _rn.opt = null; _rn.optKey = ''; _rn.optAt = 0; _rn.optInflight = false; _rn.userPicked = false; _rnInvalidatePreview();
+  const m = document.getElementById('rn-mode'), d = document.getElementById('rn-date'), msg = document.getElementById('rn-date-msg');
+  if (m) m.addEventListener('change', () => { _rnInvalidatePreview(); _rnLoadOptions('change'); });
+  if (d) {
+    const onDate = () => { _rn.userPicked = true; _rnInvalidatePreview(); const r = _rnEvaluate(); if (!r.ok && _rn.opt && d.value && !_rn.opt.dates.some(x => x.date === d.value) && d.value > _rn.opt.range.to) _rnLoadOptions('change'); };
+    d.addEventListener('input', onDate); d.addEventListener('change', onDate); d.addEventListener('paste', () => setTimeout(onDate, 0));
+  }
+  if (msg) msg.addEventListener('click', (e) => { const b = e.target && e.target.closest && e.target.closest('#rn-use-next'); if (!b) return; const di = document.getElementById('rn-date'); if (di) { di.value = b.dataset.date; di.dispatchEvent(new Event('change')); } });
+  _rnLoadOptions('change');
+}
+async function restockPreview(pid) {
+  const out = document.getElementById('rn-preview');
+  if (!out) return;
+  const inp = _rnInputs();
+  if (inp.pid !== Number(pid) || !_rnEvaluate().ok) return; // 日期未通過檢查：不送出
+  const my = ++_rn.pvSeq; const key = `${inp.pid}|${inp.mode}|${inp.date}`; _rn.pvKey = key;
+  const btn = document.getElementById('rn-preview-btn'); if (btn) btn.disabled = true;
+  out.innerHTML = '計算中…';
+  let d = null, err = null;
+  try {
+    const body = { product_id: pid, fulfillment_mode: inp.mode, supply_date: inp.date };
+    const res = await apiFetch('/api/product-demand-admin/restock/preview', { method: 'POST', body: JSON.stringify(body) });
+    const json = await res.json();
+    if (!json.success) throw new Error(json.message || '預覽失敗');
+    d = json.data;
+  } catch (e) { err = e; }
+  // 送出後日期／商品／取餐方式已改變，或已有較新的預覽：丟棄（不得重新顯示確認按鈕）
+  const cur = _rnInputs();
+  if (my !== _rn.pvSeq || _rn.pvKey !== key || `${cur.pid}|${cur.mode}|${cur.date}` !== key) return;
+  _rnEvaluate();
+  const o2 = document.getElementById('rn-preview'); if (!o2) return;
+  if (err) { o2.innerHTML = `<span style="color:#ef4444">預覽失敗：${escHtml(err.message)}</span>`; return; }
+  const st = d.stats;
+  const excl = Object.entries(st.exclusions || {}).filter(([, n]) => n > 0).map(([k, n]) => `${escHtml(_RN_EXCL_LABEL[k] || k)} ${n}`).join('、') || '無';
+  const avail = st.available_qty == null ? '未設上限' : `${st.available_qty} 份`;
+  // C4.5：「日期／商品不可供應」與「沒有合格收件人」分開顯示
+  const supplyBlockers = { send_disabled: '通知發送尚未開啟', config_incomplete: '必要設定不完整', collect_disabled: '商品已關閉補貨登記收集', product_not_orderable: `商品在 ${escHtml(d.supply_date)} ${d.fulfillment_mode === 'delivery' ? '外送' : '外帶自取'}不可訂購（${escHtml(d.orderability.message || d.orderability.reason || '')}）` };
+  const sb = d.blockers.filter(b => b !== 'no_eligible_recipient');
+  const noRecipient = d.blockers.includes('no_eligible_recipient');
+  o2.innerHTML = `<div id="rn-preview-box" data-key="${escHtml(key)}" style="font-size:13px;line-height:1.7">
+      <div>通知對應：<strong>${escHtml(d.supply_date)}・${d.fulfillment_mode === 'delivery' ? '外送' : '外帶自取'}</strong>（${d.notice_kind === 'preorder' ? '開放預購' : '恢復供應'}）</div>
+      <div>有效補貨登記 <strong id="rn-active">${st.active_users}</strong> 人、期望總份數 <strong>${st.total_qty}</strong> 份（只是需求統計，不代表訂單或庫存保留）</div>
+      <div>已同意通知 <strong>${st.consented_users}</strong> 人・本次符合資格 <strong id="rn-eligible">${st.eligible_count}</strong> 人（期望 ${st.eligible_qty} 份）</div>
+      <div>目前可用份數：<strong>${avail}</strong>${st.available_less_than_desired ? ' <span style="color:#ef4444">（少於期望總份數，實際以下單時為準）</span>' : ''}</div>
+      <div id="rn-excl">排除：${excl}</div>
+      <pre id="rn-msg" style="white-space:pre-wrap;background:var(--bg-base,#0f172a);padding:8px;border-radius:8px;font-size:12px;margin:6px 0">${escHtml(d.message_text || '')}</pre>
+      ${d.can_send
+        ? `<div style="display:flex;gap:8px;align-items:center"><button class="btn-primary" id="rn-confirm-btn" data-key="${escHtml(key)}" style="font-size:12px;padding:5px 14px" onclick="restockConfirm('${d.batch_uuid}', ${pid}, this)">確認發送（${st.eligible_count} 人）</button><span style="font-size:11px;color:var(--text-muted,#64748b)">預覽保留至 ${escHtml(fmtDemandTime(d.preview_expires_at))}；預覽後新登記的會員不會加入本批次。</span></div>`
+        : `${sb.length ? `<div id="rn-blocked" style="color:#ef4444">目前不可發送（供應／設定）：${sb.map(b => supplyBlockers[b] || escHtml(b)).join('、')}</div>` : ''}${noRecipient ? `<div id="rn-no-recipient" style="color:#f59e0b">日期可供應，但目前沒有符合資格的收件人（見上方排除原因）。</div>` : ''}`}
+    </div>`;
+}
+async function restockConfirm(batchUuid, pid, btn) {
+  // C4.5：預覽之後已改變日期／商品／取餐方式 → 這個確認按鈕已失效
+  const ci = _rnInputs();
+  if (btn && btn.dataset.key && btn.dataset.key !== `${ci.pid}|${ci.mode}|${ci.date}`) { _rnInvalidatePreview(); showToast('日期或取餐方式已變更，請重新預覽', 'error'); return; }
+  if (btn) { btn.disabled = true; btn.textContent = '送出中…'; }
+  _pdMutBegin('batch:' + pid);
+  try {
+    const res = await apiFetch(`/api/product-demand-admin/restock/batches/${encodeURIComponent(batchUuid)}/confirm`, { method: 'POST', body: '{}' });
+    const json = await res.json();
+    if (!json.success) throw new Error(json.message || '確認失敗');
+    showToast(json.data.already ? '此批次已確認過，不會重複發送' : `已開始發送（${json.data.queued} 人）`, 'success');
+    const pv = document.getElementById('rn-preview'); if (pv) pv.innerHTML = '';
+  } catch (e) { showToast(e.message || '確認失敗', 'error'); if (btn) { btn.disabled = false; btn.textContent = '確認發送'; } }
+  finally { _pdMutEnd('batch:' + pid); }
+  loadRestockBatches(pid);
+}
+// C4.2：批次清單由自動更新（/snapshot）一併讀取；舊的獨立 2 秒輪詢移除，改由同一個 timer 在發送中時縮短為 2 秒。
+// 保留此函式名稱：店家操作後呼叫＝立即更新一次。
+function loadRestockBatches(pid) {
+  if (_pdAuto.openPid !== Number(pid)) return;
+  pdAutoRefreshNow('mutation');
+}
+function _pdBatchesHtml(pid, list) {
+  if (!list.length) return '<div style="font-size:12px;color:var(--text-muted,#64748b)">尚無已發送的通知批次</div>';
+  return `<div style="font-weight:700;font-size:13px;margin-bottom:4px">通知批次</div>` + list.map(b => {
+    const c = b.counts;
+    const canResume = (b.status === 'paused' || b.status === 'completed') && (c.pending + c.retry_wait + c.held + c.unknown) > 0;
+    return `<div class="rn-batch" data-batch="${escHtml(b.batch_uuid)}" style="border-top:1px solid var(--border,#334155);padding:6px 0;font-size:12px">
+        <div><span class="rn-source" style="font-size:11px;padding:0 5px;border-radius:4px;background:${b.source === 'auto' ? '#7c3aed' : '#475569'};color:#fff">${b.source === 'auto' ? '自動' + (b.taken_over_by ? '（已人工接手）' : '') : '手動'}</span> <strong>${escHtml(b.supply_date)}・${b.fulfillment_mode === 'delivery' ? '外送' : '外帶自取'}</strong>・<span class="rn-status">${escHtml(_RN_BATCH_STATUS[b.status] || b.status)}</span>${b.pause_reason ? `（${escHtml(_RN_PAUSE[b.pause_reason] || b.pause_reason)}）` : ''}・確認時間 ${escHtml(fmtDemandTime(b.confirmed_at))}</div>
+        <div class="rn-counts">LINE 已受理 ${c.accepted}・待發送 ${c.pending}・發送中 ${c.sending}・待重試 ${c.retry_wait}・暫停 ${c.held}・結果待確認 ${c.unknown}・失敗 ${c.failed}・發送前擋下 ${c.blocked}・排除 ${c.excluded}・取消 ${c.cancelled}</div>
+        <div style="display:flex;gap:6px;margin-top:4px">
+          <button class="btn-secondary" data-act="detail" style="font-size:11px;padding:2px 8px" onclick="restockBatchDetail('${escHtml(b.batch_uuid)}')">明細</button>
+          ${canResume ? `<button class="btn-secondary rn-resume" data-act="resume" style="font-size:11px;padding:2px 8px" onclick="restockResume('${escHtml(b.batch_uuid)}', ${pid}, this)">續送未完成項目</button>` : ''}
+          ${b.status === 'paused' ? `<button class="btn-secondary" data-act="cancel" style="font-size:11px;padding:2px 8px" onclick="restockCancel('${escHtml(b.batch_uuid)}', ${pid})">取消未送出項目</button>` : ''}
+          ${b.tracked ? `<button class="btn-secondary" data-act="effect" style="font-size:11px;padding:2px 8px" onclick="if(typeof av2OpenRestockBatch==='function')av2OpenRestockBatch('${escHtml(b.batch_uuid)}')">📈 成效</button>` : `<span class="rn-untracked" style="font-size:11px;color:var(--text-muted,#64748b)">成效：未建立追蹤</span>`}
+        </div>
+        <div class="rn-detail" id="rn-detail-${escHtml(b.batch_uuid)}"></div>
+      </div>`;
+  }).join('') + '<div style="font-size:11px;color:var(--text-muted,#64748b);margin-top:4px">「LINE 已受理」只代表 LINE API 已接受請求，不代表顧客已收到或已讀。已交給 LINE 的請求無法撤回；結果待確認的項目只在 LINE retry key 有效期限（首次嘗試後 24 小時）內以同一把 key 續送，逾期不會換新 key 補送。</div>';
+}
+// 局部套用批次清單：內容沒變就不動；有變動時保留已展開的批次明細與焦點，並重新讀取展開中的批次明細
+function _pdApplyBatches(pid, all, ctx) {
+  const A = _pdAuto;
+  const list = (all || []).filter(b => b.status !== 'previewed' && b.status !== 'expired');
+  A.fastPoll = list.some(b => b.status === 'sending' || b.running);
+  if (_pdMutBlocks('batch:' + pid, ctx)) return; // 本輪讀取後店家剛確認／續送／取消：等下一輪
+  const box = document.getElementById('rn-batches');
+  if (!box) return;
+  const html = _pdBatchesHtml(pid, list);
+  if (box.dataset.h === html) {
+    // C4.3：清單沒變，但有展開中的明細因生命週期改變而丟棄過回應 → 重讀（唯讀）
+    box.querySelectorAll('.rn-detail').forEach(el => { const u = el.id.replace(/^rn-detail-/, ''); if (el.dataset.open === '1' && A.batchStale[u]) { delete A.batchStale[u]; restockBatchDetail(u, true); } });
+    return;
+  }
+  const opened = {};
+  box.querySelectorAll('.rn-detail').forEach(el => { if (el.dataset.open === '1') opened[el.id] = el.innerHTML; });
+  const ae = document.activeElement;
+  const fb = ae && box.contains(ae) && ae.closest('.rn-batch') ? { b: ae.closest('.rn-batch').dataset.batch, act: ae.dataset.act } : null;
+  box.innerHTML = html; box.dataset.h = html;
+  Object.entries(opened).forEach(([id, h]) => {
+    const el = document.getElementById(id);
+    if (el) { el.innerHTML = h; el.dataset.open = '1'; restockBatchDetail(id.replace(/^rn-detail-/, ''), true); }
+  });
+  if (fb && fb.act) { const el = box.querySelector(`.rn-batch[data-batch="${CSS.escape(fb.b)}"] [data-act="${fb.act}"]`); if (el) el.focus({ preventScroll: true }); }
+}
+// C4.3：同一批次的手動（按「明細」）與背景（自動更新）查詢共用有效性判斷：
+//   - 每次查詢取得遞增序號；只有序號大於「已套用」的回應（成功或錯誤）能寫入，較早的回應一律丟棄。
+//   - 回應時商品、明細版本、自動更新週期（離開分頁／隱藏會失效）、登入身分＋店別必須與送出時相同。
+//   - 因生命週期改變而丟棄的查詢標記為待更新，回到分頁的下一輪自動更新會重讀該明細。
+async function restockBatchDetail(uuid, quiet) {
+  const el = document.getElementById('rn-detail-' + uuid);
+  if (!el) return;
+  const A = _pdAuto;
+  const rec = A.batchReq[uuid] || (A.batchReq[uuid] = { seq: 0, applied: 0 });
+  const my = ++rec.seq;
+  const ctx = { pid: A.openPid, de: A.detailEpoch, ep: A.epoch, owner: _pdOwnerKey() };
+  el.dataset.open = '1';
+  let json = null, err = null;
+  try {
+    const res = await apiFetch(`/api/product-demand-admin/restock/batches/${encodeURIComponent(uuid)}`);
+    json = await res.json();
+    if (!json || !json.success) throw new Error((json && json.message) || '載入失敗');
+  } catch (e) { err = e; }
+  const samePanel = A.openPid === ctx.pid && A.detailEpoch === ctx.de;
+  const live = samePanel && A.epoch === ctx.ep && _pdOwnerKey() === ctx.owner && _pdTabActive() && !document.hidden;
+  if (!live) { if (samePanel && my > rec.applied) A.batchStale[uuid] = true; return; } // 不寫入不適用的面板
+  if (my <= rec.applied) return;                                                          // 已有較新的結果
+  const cur = document.getElementById('rn-detail-' + uuid); if (!cur) return;
+  rec.applied = my; delete A.batchStale[uuid];
+  if (err) {
+    if (quiet) return; // 背景查詢失敗：保留原本內容
+    cur.innerHTML = `<span style="color:#ef4444">${escHtml(err.message)}</span>`; cur.dataset.open = '1';
+    return;
+  }
+  cur.innerHTML = `<table style="width:100%;border-collapse:collapse;font-size:11px;margin-top:4px"><thead><tr><th style="text-align:left">會員</th><th>狀態</th><th>嘗試</th><th>首次嘗試</th><th>代碼</th><th>LINE 請求 ID</th></tr></thead><tbody>${json.data.deliveries.map(d => `<tr style="border-top:1px solid var(--border,#334155)"><td>${escHtml(d.member_display_name || '')} ${escHtml(d.member)}</td><td style="text-align:center">${escHtml(_RN_DEL_STATUS[d.status] || d.status)}${d.exclusion_reason ? `（${escHtml(_RN_EXCL_LABEL[d.exclusion_reason] || d.exclusion_reason)}）` : ''}${d.retry_window_expired ? '（已超過重試期限）' : ''}${d.attempts_exhausted ? `（已達嘗試上限 ${d.attempt_count}／${d.max_attempts}）` : ''}</td><td style="text-align:center">${d.attempt_count}</td><td style="text-align:center">${escHtml(fmtDemandTime(d.first_attempt_at))}</td><td style="text-align:center">${escHtml(d.error_code || '')}${d.last_http_status ? ' / ' + d.last_http_status : ''}</td><td style="text-align:center">${escHtml(d.accepted_request_id || d.line_request_id || '')}</td></tr>`).join('')}</tbody></table>`;
+  cur.dataset.open = '1';
+}
+async function restockResume(uuid, pid, btn) {
+  if (btn) btn.disabled = true;
+  _pdMutBegin('batch:' + pid);
+  try {
+    const res = await apiFetch(`/api/product-demand-admin/restock/batches/${encodeURIComponent(uuid)}/resume`, { method: 'POST', body: '{}' });
+    const json = await res.json();
+    if (!json.success) throw new Error(json.message || '續送失敗');
+    showToast(json.data.already ? '此批次正在發送中' : (json.data.resumed ? '已開始續送（沿用原紀錄與 retry key）' : (json.data.message || '沒有可續送的項目')), 'success');
+  } catch (e) { showToast(e.message || '續送失敗', 'error'); }
+  finally { _pdMutEnd('batch:' + pid); }
+  loadRestockBatches(pid);
+}
+async function restockCancel(uuid, pid) {
+  _pdMutBegin('batch:' + pid);
+  try {
+    const res = await apiFetch(`/api/product-demand-admin/restock/batches/${encodeURIComponent(uuid)}/cancel`, { method: 'POST', body: '{}' });
+    const json = await res.json();
+    if (!json.success) throw new Error(json.message || '取消失敗');
+    showToast('已取消尚未送出的項目', 'success');
+  } catch (e) { showToast(e.message || '取消失敗', 'error'); }
+  finally { _pdMutEnd('batch:' + pid); }
+  loadRestockBatches(pid);
+}
+// 資料庫存 UTC（datetime('now')），後台以台北時間顯示
+function fmtDemandTime(utc) {
+  if (!utc) return '';
+  const d = new Date(String(utc).replace(' ', 'T') + 'Z');
+  if (isNaN(d.getTime())) return String(utc);
+  return new Intl.DateTimeFormat('zh-TW', { timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).format(d);
+}
+
+// ── 商品共同販售時段（fix18-10-hotfix30-C1-回退，回退指令第六節）──────────
+// 讀取優先順序：
+//   1. 優先讀取舊版共同欄位 line_sell_start / line_sell_end。
+//   2. 若共同欄位皆空，但新版外帶/外送欄位（line_takeout_sell_*／
+//      line_delivery_sell_*）已有資料：兩者相同才轉回共同時間顯示；
+//      兩者不同時無法武斷選一組，一律視為「待確認」，暫時顯示不限
+//      （等同保留舊共同時間為空）。
+// 與 routes/line-orders.js 的 getEffectiveProductSaleWindow() 使用同一套規則，
+// 確保管理頁看到的「目前生效時段」與 GET /menu 實際計算結果一致。
+function _lpmEffectiveSaleWindow(p) {
+  if (p.line_sell_start || p.line_sell_end) {
+    return { start: p.line_sell_start || '', end: p.line_sell_end || '' };
+  }
+  const toS = p.line_takeout_sell_start  || '';
+  const toE = p.line_takeout_sell_end    || '';
+  const dlS = p.line_delivery_sell_start || '';
+  const dlE = p.line_delivery_sell_end   || '';
+  if (toS || toE || dlS || dlE) {
+    if (toS === dlS && toE === dlE) return { start: toS, end: toE };
+    return { start: '', end: '' }; // 兩模式時間不同，待確認，暫不顯示限制時段
+  }
+  return { start: '', end: '' };
+}
+
+// ── R54.4／MBV2-HF1-C1：商品販售標示（三個 LINE 商品分頁共用的唯一解析）────────
+// 來源只讀商品實際欄位，純顯示、不改寫任何開關或份數：
+//   enabled=0                     → 已停用
+//   sale_status=paused            → 暫停販售
+//   sale_status=sold_out_indefinitely → 長期下架
+//   sale_status=sold_out_today    → 今日完售（隔日自動恢復語意不變）
+// 回傳 null 代表商品販售狀態正常（available），由各分頁顯示自己的份數／時段狀態。
+// 注意：sale_status 目前只用於 LINE 點餐（routes/line-orders.js），冷藏宅配下單
+// （routes/line-shipping.js）不讀 sale_status；宅配表只呈現此標示，不擴大為宅配停售規則。
+function resolveLpmSaleMarker(p) {
+  if (!p) return null;
+  if (p.enabled != null && Number(p.enabled) === 0)
+    return { code:'disabled', label:'已停用', cls:'#94a3b8', bg:'rgba(148,163,184,.15)' };
+  const ss = p.sale_status || 'available';
+  if (ss === 'paused')
+    return { code:'paused', label:'暫停販售', cls:'#ef4444', bg:'rgba(239,68,68,.12)' };
+  if (ss === 'sold_out_indefinitely')
+    return { code:'sold_out_indefinitely', label:'長期下架', cls:'#ef4444', bg:'rgba(239,68,68,.12)' };
+  if (ss === 'sold_out_today')
+    return { code:'sold_out_today', label:'今日完售', cls:'#ff6d00', bg:'rgba(255,109,0,.12)' };
+  return null;
 }
 
 // ── LINE 商品狀態計算 ──────────────────────────────────────
 function calcLpmStatus(p) {
+  // 優先序：已停用 > 暫停販售 > 長期下架 > LINE 未上架 > 今日完售 > 各分頁份數／時段狀態。
+  // 暫停／長期下架時不得因剩餘份數充足而顯示「供應充足」或「可預購」。
+  const _marker = resolveLpmSaleMarker(p);
+  if (_marker && _marker.code !== 'sold_out_today') return _marker;
   if (!p.show_on_line) return { label:'未上架', cls:'#94a3b8', bg:'rgba(148,163,184,.12)' };
+  if (_marker) return _marker; // sold_out_today
   // 商品販售時段判斷
   const now = new Date(new Date().toLocaleString('en-US',{timeZone:'Asia/Taipei'}));
   const hhmm = `${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}`;
@@ -9238,9 +11793,16 @@ function calcLpmStatus(p) {
     return { label:`可預購(剩${remaining})`, cls:'#3b82f6', bg:'rgba(59,130,246,.12)' };
   }
 
-  // 今日販售 Tab：原本邏輯
-  if (p.line_sell_end   && hhmm >= p.line_sell_end)   return { label:'今日售完', cls:'#ef4444', bg:'rgba(239,68,68,.12)' };
-  if (p.line_sell_start && hhmm <  p.line_sell_start) return { label:'尚未開賣', cls:'#ff6d00', bg:'rgba(255,109,0,.12)' };
+  // 今日販售 Tab：fix18-10-hotfix30-C1-回退（回退指令第二節）：商品只保留一組
+  // 共同販售時段，同時適用外帶與外送，不再分開判斷兩個模式。管理頁狀態欄直接用
+  // _lpmEffectiveSaleWindow() 取得目前生效的共同時段，與後端
+  // getEffectiveProductSaleWindow() 使用同一套規則（優先舊版共同欄位，見六節）。
+  const _sw = _lpmEffectiveSaleWindow(p);
+  const saleEnded      = _sw.end   && hhmm >= _sw.end;
+  const saleNotStarted = _sw.start && hhmm <  _sw.start;
+  if (Number(p.line_sold_out) === 1) return { label:'LINE今日售完', cls:'#ef4444', bg:'rgba(239,68,68,.12)' };
+  if (saleEnded)      return { label:'今日售完', cls:'#ef4444', bg:'rgba(239,68,68,.12)' };
+  if (saleNotStarted) return { label:'尚未開賣', cls:'#ff6d00', bg:'rgba(255,109,0,.12)' };
   if (!Number(p.line_quota_enabled)) return { label:'販售中（未限額）', cls:'#06C755', bg:'rgba(6,199,85,.12)' };
   const remaining = Number(p.line_quota_remaining ?? Math.max(0, p.line_quota_daily - p.line_quota_sold));
   const low  = Number(p.line_quota_low_threshold  || 2);
@@ -9258,7 +11820,7 @@ function renderLpmTable(products) {
   document.getElementById('lpm-check-all').checked = false;
   document.getElementById('lpm-selected-count').textContent = '（未選取商品）';
   if (!products.length) {
-    tbody.innerHTML = '<tr><td colspan="14" style="text-align:center;padding:40px;color:var(--text-muted,#64748b)">尚無商品</td></tr>';
+    tbody.innerHTML = _lpmStateRow(LPM_MAIN_COLS, '尚無商品');
     return;
   }
   tbody.innerHTML = products.map(p => {
@@ -9274,8 +11836,14 @@ function renderLpmTable(products) {
     const high      = isPreorderTab
       ? Number(p.line_preorder_high_threshold || 10)
       : Number(p.line_quota_high_threshold    || 10);
-    const start     = p.line_sell_start || '';
-    const end       = p.line_sell_end   || '';
+    // fix18-10-hotfix30-C1-回退（回退指令第六點）：商品只保留一組共同販售時段，
+    // 顯示值一律呼叫 _lpmEffectiveSaleWindow()：優先用舊版共同欄位
+    // line_sell_start/line_sell_end；若共同欄位皆空但新版外帶/外送欄位有資料，
+    // 兩者相同才轉回共同時間顯示，兩者不同則視為待確認、暫時顯示「不限」，
+    // 與後端 getEffectiveProductSaleWindow() 使用同一套規則。
+    const _sw       = _lpmEffectiveSaleWindow(p);
+    const sellStart = _sw.start;
+    const sellEnd   = _sw.end;
     const imgSrc    = p.image || '';
     const thumbHtml = imgSrc
       ? `<img src="${escAttr(imgSrc)}" style="width:38px;height:38px;border-radius:6px;object-fit:cover" onerror="this.style.display='none'">`
@@ -9320,11 +11888,11 @@ function renderLpmTable(products) {
       <td style="${tdStyle}">
         ${ed ? `<input type="number" id="lpm-ed-high-${p.id}" value="${high}" min="0" style="width:56px;padding:4px 6px;border:1px solid var(--border,#334155);border-radius:4px;font-size:13px;background:var(--bg-base,#0f172a);color:var(--text-primary,#f1f5f9);text-align:center">` : `<span>${high}</span>`}
       </td>
-      <td style="${tdStyle}">
-        ${ed ? `<input type="time" id="lpm-ed-start-${p.id}" value="${start}" style="width:88px;padding:4px 6px;border:1px solid var(--border,#334155);border-radius:4px;font-size:12px;background:var(--bg-base,#0f172a);color:var(--text-primary,#f1f5f9)">` : `<span style="font-size:12px">${start||'不限'}</span>`}
+      <td style="${tdStyle}" title="商品販售開始時間（同時適用外帶／外送）">
+        ${ed ? `<input type="time" id="lpm-ed-sell-start-${p.id}" value="${sellStart}" lang="en-GB" style="width:100px;min-width:100px;box-sizing:border-box;padding:4px 6px;border:1px solid var(--border,#334155);border-radius:4px;font-size:12px;background:var(--bg-base,#0f172a);color:var(--text-primary,#f1f5f9)">` : `<span style="font-size:12px">${sellStart||'不限'}</span>`}
       </td>
-      <td style="${tdStyle}">
-        ${ed ? `<input type="time" id="lpm-ed-end-${p.id}" value="${end}" style="width:88px;padding:4px 6px;border:1px solid var(--border,#334155);border-radius:4px;font-size:12px;background:var(--bg-base,#0f172a);color:var(--text-primary,#f1f5f9)">` : `<span style="font-size:12px">${end||'不限'}</span>`}
+      <td style="${tdStyle}" title="商品販售結束時間（同時適用外帶／外送）">
+        ${ed ? `<input type="time" id="lpm-ed-sell-end-${p.id}" value="${sellEnd}" lang="en-GB" style="width:100px;min-width:100px;box-sizing:border-box;padding:4px 6px;border:1px solid var(--border,#334155);border-radius:4px;font-size:12px;background:var(--bg-base,#0f172a);color:var(--text-primary,#f1f5f9)">` : `<span style="font-size:12px">${sellEnd||'不限'}</span>`}
       </td>
       <td style="${tdStyle}">
         <span style="display:inline-block;padding:3px 8px;border-radius:12px;font-size:11px;font-weight:700;color:${st.cls};background:${st.bg}">${st.label}</span>
@@ -9399,8 +11967,12 @@ async function lpmSaveRow(id) {
   const daily  = Number(document.getElementById(`lpm-ed-daily-${id}`)?.value  || 0);
   const low    = Number(document.getElementById(`lpm-ed-low-${id}`)?.value    || 0);
   const high   = Number(document.getElementById(`lpm-ed-high-${id}`)?.value   || 0);
-  const start  = document.getElementById(`lpm-ed-start-${id}`)?.value || '';
-  const end    = document.getElementById(`lpm-ed-end-${id}`)?.value   || '';
+  // fix18-10-hotfix30-C1-回退（回退指令第一、六點）：商品只保留一組共同販售時段，
+  // 逐行編輯改回讀取單一 start/end 輸入框，寫入舊版共同欄位
+  // line_sell_start/line_sell_end；不再寫入 line_takeout_sell_*／line_delivery_sell_*，
+  // 新欄位保留在資料庫中但後續管理頁不再主動寫入（相容處理，見六節）。
+  const sellStart = document.getElementById(`lpm-ed-sell-start-${id}`)?.value || '';
+  const sellEnd   = document.getElementById(`lpm-ed-sell-end-${id}`)?.value   || '';
   // 讀取「限額管理」勾選框；若份數 > 0 則強制啟用
   const qEnCb  = document.getElementById(`lpm-ed-qen-${id}`);
   const qEnabled = daily > 0 ? 1 : (qEnCb?.checked ? 1 : 0);
@@ -9416,8 +11988,8 @@ async function lpmSaveRow(id) {
       line_quota_daily:          daily,
       line_quota_low_threshold:  low,
       line_quota_high_threshold: high,
-      line_sell_start:           start,
-      line_sell_end:             end,
+      line_sell_start:           sellStart,
+      line_sell_end:             sellEnd,
     };
     const res  = await apiFetch(`/api/products/${id}/line-settings`, {
       method:'PATCH', headers:{'Content-Type':'application/json'},
@@ -9505,14 +12077,20 @@ async function resetAllLineQuota() {
 // ── 今日販售：套用設定（主按鈕）──────────────────────────
 async function lpmApplyAll() {
   const ids = lpmGetSelected();
-  if (!ids.length) { showToast('請先選擇商品', 'error'); return; }
+  // 回退指令第四點：未勾選商品時阻止送出，提示文字採用回退指令指定文案
+  if (!ids.length) { showToast('請先勾選要套用設定的商品', 'error'); return; }
 
   // 讀今日販售專屬 input（id: lpm-today-*）
   const daily    = document.getElementById('lpm-today-daily')?.value?.trim();
   const low      = document.getElementById('lpm-today-low')?.value?.trim();
   const high     = document.getElementById('lpm-today-high')?.value?.trim();
-  const startVal = document.getElementById('lpm-today-start')?.value || '';
-  const endVal   = document.getElementById('lpm-today-end')?.value   || '';
+  // fix18-10-hotfix30-C1-回退（回退指令第一、四點）：商品只保留一組共同販售時段，
+  // 「套用今日設定」主按鈕一次讀取共同販售開始/結束時間，與今日開放份數、快售完/
+  // 供應充足門檻一起寫入所有勾選商品，不需要再另外按其他時間套用按鈕。空字串代表
+  // 「不限販售時間」，後端 PATCH /line-settings 會將 line_sell_start/line_sell_end
+  // 欄位清空。
+  const sellStart = document.getElementById('lpm-today-sell-start')?.value || '';
+  const sellEnd   = document.getElementById('lpm-today-sell-end')?.value   || '';
 
   if (!daily && daily !== '0') { showToast('請輸入今日開放份數', 'error'); return; }
 
@@ -9523,9 +12101,6 @@ async function lpmApplyAll() {
   if (lowNum !== null && highNum !== null && lowNum > highNum) {
     showToast('快售完門檻不可大於供應充足門檻', 'error'); return;
   }
-  if (startVal && endVal && startVal >= endVal) {
-    showToast('販售開始時間不可晚於販售結束時間', 'error'); return;
-  }
 
   const confirmLines = [
     `即將套用「今日販售」LINE 商品設定：`,
@@ -9533,20 +12108,35 @@ async function lpmApplyAll() {
     `今日開放份數：${dailyNum}`,
     lowNum  !== null ? `快售完門檻：${lowNum}`   : null,
     highNum !== null ? `供應充足門檻：${highNum}` : null,
-    startVal || endVal ? `販售時間：${startVal||'不限'} ~ ${endVal||'不限'}` : null,
     `啟用份數管理：是`,
+    `販售時段：${sellStart || '不限'}～${sellEnd || '不限'}`,
     `確定套用？`,
   ].filter(l => l !== null).join('\n');
 
   if (!confirm(confirmLines)) return;
 
-  const body = { line_quota_enabled: 1, line_quota_daily: dailyNum };
+  const body = {
+    line_quota_enabled: 1, line_quota_daily: dailyNum,
+    line_sell_start: sellStart, line_sell_end: sellEnd,
+  };
   if (lowNum  !== null) body.line_quota_low_threshold  = lowNum;
   if (highNum !== null) body.line_quota_high_threshold = highNum;
-  if (startVal !== '') body.line_sell_start = startVal;
-  if (endVal   !== '') body.line_sell_end   = endVal;
 
-  await _lpmBatchSend(ids, body, '今日販售');
+  // 回退指令第四點：套用成功後顯示「已將今日設定套用至 X 項商品」
+  await _lpmBatchSend(ids, body, '今日販售', (n) => `✅ 已將今日設定套用至 ${n} 項商品`);
+}
+
+// ── 商品共同販售時段：取消設定（重置為不限販售時間）───────────
+// 回退指令第五點：清空共同販售時段輸入框後，直接重用既有 lpmBatch('sell_time')
+// 邏輯送出空字串，讓後端把 line_sell_start/line_sell_end 清空（等同「不限販售
+// 時段」）。重置後，商品是否能購買仍需服從店鋪的外帶／外送營業時間，不代表全天候
+// 皆可下單。
+function lpmResetSaleWindow() {
+  const s = document.getElementById('lpm-today-sell-start');
+  const e = document.getElementById('lpm-today-sell-end');
+  if (s) s.value = '';
+  if (e) e.value = '';
+  lpmBatch('sell_time');
 }
 
 // ── 預購數量：套用設定（主按鈕）──────────────────────────
@@ -9591,7 +12181,7 @@ async function lpmApplyPreorder() {
 }
 
 // ── 共用批量發送邏輯 ──────────────────────────────────────
-async function _lpmBatchSend(ids, body, label) {
+async function _lpmBatchSend(ids, body, label, successMsg) {
   let successCount = 0, failCount = 0, firstFailReason = '';
   const chunks = [];
   for (let i = 0; i < ids.length; i += 5) chunks.push(ids.slice(i, i+5));
@@ -9631,7 +12221,7 @@ async function _lpmBatchSend(ids, body, label) {
   }
   renderLpmTable(_lpmProducts);
   if (!failCount) {
-    showToast(`✅ 已更新 ${successCount} 個商品的 LINE ${label}設定`, 'success');
+    showToast(successMsg ? successMsg(successCount) : `✅ 已更新 ${successCount} 個商品的 LINE ${label}設定`, 'success');
   } else if (!successCount) {
     showToast(`⚠️ 全部 ${failCount} 個失敗。原因：${firstFailReason || '未知'}`, 'error');
   } else {
@@ -9650,7 +12240,7 @@ async function lpmBatch(type) {
     reset_sold: 'LINE 已售份數重置為 0',
     enable:     'LINE 販售開啟',
     disable:    'LINE 販售關閉',
-    sell_time:  'LINE 販售時段',
+    sell_time:  '商品販售時段',
   };
 
   let body = {};
@@ -9673,9 +12263,10 @@ async function lpmBatch(type) {
     if (!confirm(`確定要將已選 ${ids.length} 個商品的「供應充足門檻」設定為 ${val} 嗎？`)) return;
     body = { line_quota_high_threshold: val, line_quota_enabled: 1 };
   } else if (type === 'sell_time') {
-    startVal = document.getElementById('lpm-today-start')?.value || '';
-    endVal   = document.getElementById('lpm-today-end')?.value   || '';
-    if (!confirm(`確定要將已選 ${ids.length} 個商品的 LINE 販售時段設定為 ${startVal||'不限'}～${endVal||'不限'} 嗎？`)) return;
+    // 回退指令：商品只保留一組共同販售時段，同時適用外帶／外送，不再分開設定。
+    startVal = document.getElementById('lpm-today-sell-start')?.value || '';
+    endVal   = document.getElementById('lpm-today-sell-end')?.value   || '';
+    if (!confirm(`確定要將已選 ${ids.length} 個商品的販售時段設定為 ${startVal||'不限'}～${endVal||'不限'} 嗎？（同時適用外帶／外送）`)) return;
     body = { line_sell_start: startVal, line_sell_end: endVal };
   } else if (type === 'reset_sold') {
     if (!confirm(`確定要重置已選 ${ids.length} 個商品的 LINE 已售份數為 0 嗎？此操作不影響主庫存。`)) return;
@@ -9772,21 +12363,29 @@ function renderLpmShippingTable(products) {
   if (checkAll) checkAll.checked = false;
   lpmUpdateShippingSelectedCount();
   if (!products.length) {
-    tbody.innerHTML = '<tr><td colspan="11" style="text-align:center;padding:40px;color:var(--text-muted,#64748b)">尚無商品</td></tr>';
+    tbody.innerHTML = _lpmStateRow(LPM_SHIP_COLS, '尚無商品');
     return;
   }
   const tdStyle = 'padding:8px 6px;border-bottom:1px solid var(--border,#334155);vertical-align:middle;text-align:center';
   tbody.innerHTML = products.map(p => {
-    const imgSrc = p.image || '';
-    const thumbHtml = imgSrc
+    // SHIPPING_IMAGE_UPLOAD：與宅配顧客頁相同的來源（宅配專用圖 → 商品管理主圖），並標示來源
+    const _shipOwn = String(p.shipping_image_url || '').trim();
+    const imgSrc = _shipOwn || p.image || '';
+    const _srcTag = `<div class="lpm-ship-imgsrc" data-src="${_shipOwn ? 'custom' : 'inherit'}" style="font-size:10px;margin-top:2px;color:${_shipOwn ? '#60a5fa' : 'var(--text-muted,#64748b)'}">${_shipOwn ? '宅配專用' : '沿用商品'}</div>`;
+    const thumbHtml = (imgSrc
       ? `<img src="${escAttr(imgSrc)}" style="width:38px;height:38px;border-radius:6px;object-fit:cover" onerror="this.style.display='none'">`
-      : `<div style="width:38px;height:38px;border-radius:6px;background:var(--bg-base,#0f172a);display:flex;align-items:center;justify-content:center;font-size:18px">📦</div>`;
+      : `<div style="width:38px;height:38px;margin:0 auto;border-radius:6px;background:var(--bg-base,#0f172a);display:flex;align-items:center;justify-content:center;font-size:18px">📦</div>`) + _srcTag;
     const enabled   = !!Number(p.shipping_enabled);
     const shipName  = p.shipping_name  ? escHtml(p.shipping_name)  : `<span style="color:var(--text-muted,#64748b)">（沿用「${escHtml(p.name)}」）</span>`;
     const shipPrice = Number(p.shipping_price) > 0 ? `$${Number(p.shipping_price)}` : `<span style="color:var(--text-muted,#64748b)">（沿用 POS $${p.price}）</span>`;
     const shipSpec  = p.shipping_spec ? escHtml(p.shipping_spec) : '<span style="color:var(--text-muted,#64748b)">—</span>';
     const upsell    = !!Number(p.shipping_upsell);
     const shareLine  = p.shipping_share_line_stock != null ? !!Number(p.shipping_share_line_stock) : true;
+    // R54.4／MBV2-HF1-C1：商品／LINE 販售標示（與今日／預購分頁同一解析；只顯示，不改宅配開關）
+    const _sm = resolveLpmSaleMarker(p);
+    const saleCell = _sm
+      ? `<span style="display:inline-block;padding:3px 8px;border-radius:12px;font-size:11px;font-weight:700;color:${_sm.cls};background:${_sm.bg}">${_sm.label}</span>`
+      : `<span style="font-size:11px;color:#06C755">正常販售</span>`;
     return `<tr id="lpm-ship-row-${p.id}" style="background:var(--bg-card,#1e293b)">
       <td style="${tdStyle}"><input type="checkbox" class="lpm-ship-chk" data-id="${p.id}" onchange="lpmUpdateShippingSelectedCount()"></td>
       <td style="${tdStyle}">${thumbHtml}</td>
@@ -9806,6 +12405,7 @@ function renderLpmShippingTable(products) {
       <td style="${tdStyle};font-size:12px">${Number(p.shipping_sort_order)||0}</td>
       <td style="${tdStyle}"><span style="font-size:11px;color:${upsell?'#7c3aed':'#94a3b8'}">${upsell?'✅ 加購':'—'}</span></td>
       <td style="${tdStyle}"><span style="font-size:11px;color:${shareLine?'#06C755':'#94a3b8'}">${shareLine?'✅ 共用':'獨立'}</span></td>
+      <td style="${tdStyle}" title="商品／LINE 點餐販售狀態（來自商品設定）；宅配是否可下單仍依「宅配啟用」">${saleCell}</td>
       <td style="${tdStyle}">
         <button onclick="openShippingProductModal(${p.id})" style="padding:4px 8px;background:#1565c0;color:#fff;border:none;border-radius:5px;font-size:12px;cursor:pointer">✏️編輯宅配</button>
       </td>
@@ -10835,7 +13435,7 @@ function notifyInventoryChanged() {
 
     ws.onopen = () => {
       _wssRetry = 0;
-      console.log('[WSS] Web POS 已連線:', url);
+      console.log('[WSS] Web POS 已連線:', String(url).replace(/([?&]token=)[^&]*/, '$1***')); // C5.1：診斷紀錄不含 JWT
     };
 
     ws.onmessage = (evt) => {
@@ -11189,7 +13789,8 @@ async function loadDeliveryFeeTab() {
   renderStoreCoordinateModeLabel();
   setVal('set-delivery_max_distance_km',    'delivery_max_distance_km',  '7');
   setVal('set-delivery_basic_fee',          'delivery_basic_fee',        '50');
-  setVal('set-delivery_free_threshold',     'delivery_free_threshold',   '1000');
+  // C5：set-delivery_free_threshold 輸入欄位已從後台移除，不再載入這個值到 UI
+  // （delivery_free_threshold 資料庫欄位保留，只供舊店 legacy fallback 使用）。
   setChk('set-delivery_distance_fee_enabled', 'delivery_distance_fee_enabled', true);
   setChk('set-coupon_apply_to_delivery_fee',  'coupon_apply_to_delivery_fee',  false);
 
@@ -11230,22 +13831,69 @@ async function loadDeliveryFeeTab() {
 function renderDeliveryRules() {
   const cont = document.getElementById('delivery-rules-editor');
   if (!cont) return;
-  cont.innerHTML = _deliveryRules.map((r, i) => `
-    <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px">
-      <span style="color:#888;font-size:13px;min-width:32px">${i + 1}.</span>
+  // C5（需求文件五）：不再提供「沿用全店設定／legacy」選項——新模式只保留三種明確
+  // 優惠模式。載入舊裸規則 { max_km, fee }（還沒有 free_mode）時，畫面先顯示「不優惠」
+  // 讓店家看得懂目前狀態，但在使用者實際互動或按下「儲存」之前，不會回頭改寫 DB
+  // （saveDeliveryFeeSettings() 才會把它正規化成明確的 free_mode:'none' 寫入）。
+  const modeLabel = { none: '不優惠', full: '滿額全免', fixed: '滿額固定折抵' };
+  cont.innerHTML = _deliveryRules.map((r, i) => {
+    const mode = (r.free_mode === 'full' || r.free_mode === 'fixed' || r.free_mode === 'none') ? r.free_mode : 'none';
+    const thresholdDisabled = mode === 'none';
+    const discountDisabled = mode === 'none' || mode === 'full';
+    const thresholdVal = r.free_threshold != null ? r.free_threshold : '';
+    const discountVal = r.free_discount != null ? r.free_discount : '';
+    const dimStyle = 'background:#f5f5f5;color:#aaa';
+    return `
+    <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:10px;padding:8px 10px;border:1px solid #eee;border-radius:8px">
+      <span style="color:#888;font-size:13px;min-width:20px">${i + 1}.</span>
       <span style="font-size:13px;color:#555">距離 ≤</span>
       <input type="number" value="${r.max_km}" min="0.1" step="0.5"
-        style="width:80px;padding:6px;border:1px solid #ddd;border-radius:6px"
+        style="width:70px;padding:6px;border:1px solid #ddd;border-radius:6px"
         onchange="_deliveryRules[${i}].max_km=parseFloat(this.value)||0">
       <span style="font-size:13px;color:#555">km，外送費</span>
       <input type="number" value="${r.fee}" min="0" step="10"
-        style="width:80px;padding:6px;border:1px solid #ddd;border-radius:6px"
+        style="width:70px;padding:6px;border:1px solid #ddd;border-radius:6px"
         onchange="_deliveryRules[${i}].fee=parseInt(this.value)||0">
       <span style="font-size:13px;color:#555">NT$</span>
+      <span style="font-size:13px;color:#555;margin-left:8px">優惠模式</span>
+      <select onchange="_onDeliveryRuleModeChange(${i}, this.value)" style="padding:6px;border:1px solid #ddd;border-radius:6px;font-size:13px">
+        ${['none', 'full', 'fixed'].map(m => `<option value="${m}" ${m === mode ? 'selected' : ''}>${modeLabel[m]}</option>`).join('')}
+      </select>
+      <span style="font-size:13px;color:#555">滿額門檻</span>
+      <input type="number" value="${thresholdVal}" min="0" step="50" ${thresholdDisabled ? 'disabled' : ''}
+        style="width:80px;padding:6px;border:1px solid #ddd;border-radius:6px;${thresholdDisabled ? dimStyle : ''}"
+        onchange="_deliveryRules[${i}].free_threshold=parseFloat(this.value)||0">
+      <span style="font-size:13px;color:#555">折抵</span>
+      <input type="number" value="${discountVal}" min="0" step="10" ${discountDisabled ? 'disabled' : ''}
+        placeholder="${mode === 'full' ? '全免' : ''}"
+        style="width:70px;padding:6px;border:1px solid #ddd;border-radius:6px;${discountDisabled ? dimStyle : ''}"
+        onchange="_deliveryRules[${i}].free_discount=parseInt(this.value)||0">
       <button onclick="_deliveryRules.splice(${i},1);renderDeliveryRules()"
         style="background:#ffebee;color:#e53935;border:none;border-radius:6px;padding:4px 10px;cursor:pointer;font-size:13px">✕</button>
     </div>
-  `).join('');
+  `;
+  }).join('');
+}
+
+// C5：切換某一列的優惠模式。不再有 legacy 選項——none/full/fixed 都補上合理預設值，
+// 避免使用者切換模式後欄位是空的就直接儲存；none 明確寫入 free_threshold:0/
+// free_discount:0（不再是「刪掉三個欄位」的空殼寫法）。
+function _onDeliveryRuleModeChange(i, mode) {
+  const r = _deliveryRules[i];
+  if (mode === 'none') {
+    r.free_mode = 'none';
+    r.free_threshold = 0;
+    r.free_discount = 0;
+  } else if (mode === 'full') {
+    r.free_mode = 'full';
+    if (!r.free_threshold) r.free_threshold = Math.max((Number(r.fee) || 50) * 6, 100);
+    r.free_discount = 0;
+  } else { // fixed
+    r.free_mode = 'fixed';
+    if (!r.free_threshold) r.free_threshold = Math.max((Number(r.fee) || 50) * 8, 500);
+    if (!r.free_discount) r.free_discount = Number(r.fee) || 50;
+  }
+  renderDeliveryRules();
 }
 
 function addDeliveryRule() {
@@ -11253,6 +13901,25 @@ function addDeliveryRule() {
   _deliveryRules.push({ max_km: (last ? last.max_km + 2 : 3), fee: (last ? last.fee + 30 : 50) });
   renderDeliveryRules();
 }
+
+// C3：套用建議級距（需求文件八）。點擊須先確認會覆蓋目前設定；套用後仍停留在編輯狀態，
+// 不會自動送出，店家仍需按「儲存外送費設定」才會真正生效——與 utils/deliveryFeeSuggestedRules.js
+// 內容保持一致（前端無法 require() 後端模組，這裡維持一份相同內容，調整建議值時兩處都要同步）。
+function applySuggestedDeliveryRules() {
+  if (!confirm('將覆蓋目前距離級距設定，是否繼續？')) return;
+  _deliveryRules = [
+    { max_km: 3,  fee: 50,  free_threshold: 300,  free_mode: 'full',  free_discount: 0 },
+    { max_km: 5,  fee: 80,  free_threshold: 500,  free_mode: 'full',  free_discount: 0 },
+    { max_km: 7,  fee: 120, free_threshold: 800,  free_mode: 'full',  free_discount: 0 },
+    { max_km: 9,  fee: 150, free_threshold: 1000, free_mode: 'fixed', free_discount: 100 },
+    { max_km: 11, fee: 180, free_threshold: 1200, free_mode: 'fixed', free_discount: 100 },
+    { max_km: 13, fee: 210, free_threshold: 1500, free_mode: 'fixed', free_discount: 100 },
+    { max_km: 15, fee: 240, free_threshold: 1800, free_mode: 'fixed', free_discount: 100 },
+  ];
+  renderDeliveryRules();
+  showToast('已套用建議級距，請確認內容後按下方「儲存外送費設定」', 'success');
+}
+
 
 async function geocodeStoreAddress() {
   const addr = (document.getElementById('set-store_address')?.value || '').trim();
@@ -11282,6 +13949,18 @@ async function geocodeStoreAddress() {
 async function saveDeliveryFeeSettings() {
   // 讀取規則並排序
   _deliveryRules.sort((a, b) => a.max_km - b.max_km);
+  // C5（需求文件三、六）：儲存前，把每一列「還沒選過優惠模式」的規則正規化成明確的
+  // free_mode:'none'（不優惠），不再讓 { max_km, fee } 這種空欄位格式被存進 DB——
+  // 後端 normalizeDeliveryDistanceFeeRules() 現在也會做一樣的正規化，這裡先在前端
+  // 做一次是為了讓「儲存後在畫面上重新渲染」時，下拉選單能立刻顯示明確的「不優惠」，
+  // 不會等下次重新載入頁面才變成明確值。
+  _deliveryRules = _deliveryRules.map(r => {
+    const mode = (r.free_mode === 'full' || r.free_mode === 'fixed' || r.free_mode === 'none') ? r.free_mode : 'none';
+    if (mode === 'none' && r.free_mode !== 'none') {
+      return { max_km: r.max_km, fee: r.fee, free_mode: 'none', free_threshold: 0, free_discount: 0 };
+    }
+    return r;
+  });
   // fix18-10-hotfix26-F7（需求文件廿五）：這個「儲存外送費設定」按鈕現在只負責距離級距
   // 規則本身，不再送出 store_address/store_lat/store_lng/pickup_* 欄位——那些已經各自
   // 有獨立的「儲存店家座標設定」／「儲存取餐地點設定」按鈕（saveStoreLocationSettings()／
@@ -11291,7 +13970,9 @@ async function saveDeliveryFeeSettings() {
     delivery_distance_fee_enabled: document.getElementById('set-delivery_distance_fee_enabled')?.checked ? '1' : '0',
     delivery_max_distance_km:      document.getElementById('set-delivery_max_distance_km')?.value  || '7',
     delivery_basic_fee:            document.getElementById('set-delivery_basic_fee')?.value         || '50',
-    delivery_free_threshold:       document.getElementById('set-delivery_free_threshold')?.value    || '1000',
+    // C5：不再送出 delivery_free_threshold——舊全店滿額門檻不再由後台這個表單編輯，
+    // 未送出這個 key 時，PUT /api/settings 既有規則是「未送值的 key 完全不動」，
+    // 不會清空既有店家已經存在的舊值（沒有破壞性 migration）。
     coupon_apply_to_delivery_fee:  document.getElementById('set-coupon_apply_to_delivery_fee')?.checked ? '1' : '0',
     delivery_distance_fee_rules:   JSON.stringify(_deliveryRules),
   };
@@ -13464,3 +16145,2485 @@ async function executeMigrationImport() {
 })();
 
 // fix18-10-hotfix1 end
+
+// ═══════════════════════════════════════════════════════════════════════════
+// 🚐 快閃取餐管理 (H1.4.12 Phase 3C)
+// ═══════════════════════════════════════════════════════════════════════════
+(function () {
+  'use strict';
+
+  const PPA = {
+    enabled: null,           // popup_pickup_enabled，null=尚未載入
+    tab: 'campaigns',
+    campaigns: [],
+    locations: [],
+    sessions: [],             // Sessions tab 自己的（可能已套篩選）清單，只給 Sessions tab 用
+    joinSessions: [],         // 給活動/地點的 client-side join 用，永遠是「未套篩選」的清單
+    joinSessionsLoaded: false,
+    joinSessionsError: false,
+    joinSessionsTruncated: false,
+    products: [],
+    productsLoaded: false,
+    editingSessionScope: 'all_takeout',
+    selectedProducts: {},    // { [product_id]: {enabled, quota_qty} }
+    controllers: {},         // { [key]: AbortController }
+    epoch: 0,                // 每次 ppaInit()/ppaCleanup() 遞增；async continuation 執行前
+    sessionFormEpoch: 0,     // 每次開場次編輯表單遞增，防止關掉的表單的歷史商品 lookup 寫進新表單
+    historicalProductInfo: {}, // { [product_id]: {name, enabled} }，ppaCleanup() 時清空（店家隔離）
+                              // 必須核對仍是同一個 epoch，否則代表使用者已經離開這個頁面／
+                              // window 已經關閉，不可再對 DOM 做任何操作（H1.4.12 Phase 3C
+                              // corrective audit：post-summary stale-window crash 根因修正）。
+    gen: { campaigns: 0, locations: 0, sessions: 0, links: 0 },
+    rendered: {},             // R53：各表格是否已成功顯示過（之後的更新一律靜默）
+  };
+  window._PPA = PPA;
+
+  function ppaAbort(key) {
+    if (PPA.controllers[key]) { try { PPA.controllers[key].abort(); } catch (e) {} PPA.controllers[key] = null; }
+  }
+  function ppaController(key) {
+    ppaAbort(key);
+    const c = new AbortController();
+    PPA.controllers[key] = c;
+    return c;
+  }
+
+  window.ppaInitNav = function ppaInitNav() {
+    const has = typeof hasFeature === 'function' && hasFeature('line_order');
+    const btn = document.getElementById('nav-btn-popup_pickup');
+    if (btn) btn.style.display = has ? '' : 'none';
+  };
+
+  window.ppaCleanup = function ppaCleanup() {
+    PPA.epoch++;
+    PPA.sessionFormEpoch++; // 離開頁面等同「表單也關了」，任何還在飛的 lookup 都該視為過期
+    PPA.historicalProductInfo = {}; // 店家隔離：不沿用前一次登入／前一個店家的歷史商品名稱快取
+    PPA.rendered = {};
+    Object.keys(PPA.controllers).forEach(ppaAbort);
+  };
+
+  window.ppaInit = async function ppaInit() {
+    const myEpoch = ++PPA.epoch;
+    const errBox = document.getElementById('ppa-load-error');
+    if (errBox) errBox.style.display = 'none';
+    await ppaLoadSettingsGate(myEpoch);
+    if (myEpoch !== PPA.epoch) return; // 這段 await 期間使用者已經離開頁面（或又重新進入了一次）
+    ppaSwitchTab(PPA.tab || 'campaigns');
+  };
+
+  window.ppaRetryLoad = function ppaRetryLoad() { ppaInit(); };
+
+  async function ppaLoadSettingsGate(myEpoch) {
+    try {
+      const c = ppaController('settings');
+      const res = await apiFetch('/api/settings', { signal: c.signal });
+      const json = await res.json();
+      if (myEpoch !== PPA.epoch) return; // 離頁後才回來的 response，不得再寫 DOM
+      if (!json.success) throw new Error(json.message || '載入設定失敗');
+      PPA.enabled = json.data && (json.data.popup_pickup_enabled === '1' || json.data.popup_pickup_enabled === 1 || json.data.popup_pickup_enabled === true);
+      const banner = document.getElementById('ppa-disabled-banner');
+      if (banner) banner.style.display = PPA.enabled ? 'none' : '';
+    } catch (e) {
+      if (e.name === 'AbortError') return;
+      if (myEpoch !== PPA.epoch) return;
+      ppaShowLoadError('讀取快閃取餐設定失敗：' + e.message);
+    }
+  }
+
+  function ppaShowLoadError(msg) {
+    const box = document.getElementById('ppa-load-error');
+    const m = document.getElementById('ppa-load-error-msg');
+    if (m) m.textContent = msg;
+    if (box) box.style.display = '';
+  }
+
+  window.ppaGoToSettingsToggle = function ppaGoToSettingsToggle() {
+    showPage('settings');
+    if (typeof switchSettingsTab === 'function') switchSettingsTab('line_entry');
+    setTimeout(() => {
+      const card = document.getElementById('ppaEnabledCard');
+      if (!card) return;
+      card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      card.style.outline = '2px solid var(--g,#06C755)';
+      card.style.outlineOffset = '2px';
+      setTimeout(() => { card.style.outline = ''; card.style.outlineOffset = ''; }, 2000);
+      const btn = document.getElementById('ppaEnabledToggleBtn');
+      if (btn) btn.focus();
+    }, 150); // 等 switchSettingsTab 的頁籤切換與 loadLineEntryPage() 資料渲染完成
+  };
+
+  // ── Tab 切換 ─────────────────────────────────────────────────────────
+  window.ppaSwitchTab = function ppaSwitchTab(tab) {
+    PPA.tab = tab;
+    ['campaigns', 'locations', 'sessions', 'sales', 'payments', 'links'].forEach((t) => {
+      const panel = document.getElementById('ppa-panel-' + t);
+      const btn = document.getElementById('ppa-tabbtn-' + t);
+      if (panel) panel.style.display = (t === tab) ? '' : 'none';
+      if (btn) btn.classList.toggle('active', t === tab);
+    });
+    if (tab === 'payments') ppaLoadPayments();
+    // R53：切換分頁一律重新取得最新資料；已有內容時靜默更新（不清空表格、不閃「載入中」）。
+    if (tab === 'campaigns') ppaLoadCampaigns({ silent: true });
+    if (tab === 'locations') ppaLoadLocations({ silent: true });
+    if (tab === 'sessions') { ppaEnsureCampaignFilterOptions(); ppaLoadSessions({ silent: true }); }
+    if (tab === 'links') ppaLoadLinksTab();
+    if (tab === 'sales') ppaSalesInit();
+  };
+
+  // ── R53：後台即時同步 ────────────────────────────────────────────────
+  // 根因（R53 Reality Audit）：活動／場次寫入成功後只重抓「目前分頁自己的清單」，
+  // 「公開連結／測試」與活動／地點的場次統計共用的 PPA.campaigns／PPA.joinSessions
+  // 只在第一次載入時抓取（joinSessionsLoaded 之後不再更新），因此要按 F5 才看到新資料。
+  // 修正：任何活動／地點／場次寫入「API 成功後」一律呼叫 ppaAfterMutation()，
+  // 靜默重抓共用資料（不顯示「載入中」、不清空表格、不整頁 reload），再重繪目前分頁；
+  // 「公開連結／測試」每次進入都重新取得最新資料。
+  async function ppaAfterMutation() {
+    const myEpoch = PPA.epoch;
+    // R54.3：商品販售管理的場次清單也一律同時重抓（不論目前分頁），確保活動歸屬變更後各分頁同一份最新資料。
+    const jobs = [ppaLoadCampaigns({ silent: true }), ppaSalesLoadSessionList()];
+    if (PPA.tab === 'sessions') jobs.push(ppaLoadSessions({ silent: true }));
+    if (PPA.tab === 'locations') jobs.push(ppaLoadLocations({ silent: true }));
+    await Promise.all(jobs);
+    if (myEpoch !== PPA.epoch) return;
+    if (PPA.tab === 'links') ppaRenderLinksTab();
+    if (PPA.tab === 'sales') ppaSalesRefreshSelectors();
+  }
+  PPA.afterMutation = ppaAfterMutation;
+  // 同一按鈕／同一資源的寫入在 API 回應前不重複送出（防快速連點）。
+  PPA.inflight = {};
+  function ppaOnce(key, fn) {
+    if (PPA.inflight[key]) return Promise.resolve(false);
+    PPA.inflight[key] = true;
+    return Promise.resolve().then(fn).finally(() => { delete PPA.inflight[key]; });
+  }
+
+  // ── 小工具 ───────────────────────────────────────────────────────────
+  function ppaTd(text) {
+    const td = document.createElement('td');
+    td.textContent = (text === null || text === undefined) ? '' : String(text);
+    return td;
+  }
+  function ppaBtn(label, onClick, opts) {
+    opts = opts || {};
+    const b = document.createElement('button');
+    b.textContent = label;
+    b.className = opts.cls || 'btn-secondary';
+    b.style.marginRight = '6px';
+    b.style.fontSize = '12px';
+    b.style.padding = '4px 8px';
+    if (opts.disabled) { b.disabled = true; }
+    b.addEventListener('click', onClick);
+    return b;
+  }
+  function ppaFmtDT(s) {
+    if (!s) return '';
+    return String(s).replace('T', ' ').replace(/\+08:00$/, '');
+  }
+  const PPA_STATUS_LABEL = { draft: '草稿', published: '已發布', paused: '已暫停', cancelled: '已取消', archived: '已封存', ended: '已結束' };
+  const PPA_EFFECTIVE_LABEL = { scheduled: '尚未開放下單', ordering_open: '下單中', ordering_closed: '下單已截止（取貨前）', pickup_active: '取貨中', ended: '已結束' };
+
+  // ═══════════════════════════════════════════════════════════════════
+  // 活動 Campaigns
+  // ═══════════════════════════════════════════════════════════════════
+  async function ppaLoadJoinSessions() {
+    try {
+      const c = ppaController('joinSessions');
+      const res = await apiFetch('/api/popup-pickup/sessions?limit=100', { signal: c.signal });
+      const json = await res.json();
+      if (!json.success) throw new Error(json.message || '載入失敗');
+      PPA.joinSessions = json.data || [];
+      PPA.joinSessionsLoaded = true;
+      PPA.joinSessionsError = false;
+      PPA.joinSessionsTruncated = PPA.joinSessions.length >= 100;
+    } catch (e) {
+      if (e.name === 'AbortError') return;
+      PPA.joinSessionsError = true;
+    }
+  }
+
+  window.ppaLoadCampaigns = async function ppaLoadCampaigns(opts) {
+    const myGen = ++PPA.gen.campaigns;
+    const tbody = document.getElementById('ppa-campaigns-tbody');
+    const silent = !!(opts && opts.silent) && !!PPA.rendered.campaigns;
+    if (tbody && !silent) tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;padding:40px;color:var(--text-muted,#64748b)">載入中…</td></tr>';
+    try {
+      const c = ppaController('campaigns');
+      const [res] = await Promise.all([
+        apiFetch('/api/popup-pickup/campaigns', { signal: c.signal }),
+        // campaigns API 本身沒有 session_count 欄位；用專用、永遠「未篩選」的
+        // joinSessions 快取做明確 client-side join，不受 Sessions tab 篩選影響，
+        // 也不在前端憑空生成假數字。
+        ppaLoadJoinSessions(),
+      ]);
+      const json = await res.json();
+      if (myGen !== PPA.gen.campaigns) return; // stale
+      if (!json.success) throw new Error(json.message || '載入失敗');
+      PPA.campaigns = json.data || [];
+      ppaRenderCampaigns();
+      PPA.rendered.campaigns = true;
+      ppaEnsureCampaignFilterOptions();
+    } catch (e) {
+      if (e.name === 'AbortError' || myGen !== PPA.gen.campaigns) return;
+      if (silent) { showToast('重新整理活動清單失敗：' + e.message, 'error'); return; }
+      if (tbody) tbody.innerHTML = '';
+      if (tbody) {
+        const tr = document.createElement('tr');
+        const td = document.createElement('td');
+        td.colSpan = 6; td.style.cssText = 'text-align:center;padding:24px;color:#ff9a9a';
+        td.textContent = '載入失敗：' + e.message + '（點此重試）';
+        td.style.cursor = 'pointer';
+        td.addEventListener('click', ppaLoadCampaigns);
+        tr.appendChild(td); tbody.appendChild(tr);
+      }
+    }
+  };
+
+  function ppaRenderCampaigns() {
+    const tbody = document.getElementById('ppa-campaigns-tbody');
+    if (!tbody) return;
+    tbody.innerHTML = '';
+    if (PPA.campaigns.length === 0) {
+      const tr = document.createElement('tr');
+      const td = document.createElement('td');
+      td.colSpan = 6; td.style.cssText = 'text-align:center;padding:40px;color:var(--text-muted,#64748b)';
+      td.textContent = '目前沒有任何快閃活動';
+      tr.appendChild(td); tbody.appendChild(tr);
+      return;
+    }
+    PPA.campaigns.forEach((c) => {
+      const tr = document.createElement('tr');
+      const nameTd = document.createElement('td');
+      const nameWrap = document.createElement('div');
+      nameWrap.textContent = c.name;
+      nameWrap.style.fontWeight = '600';
+      nameTd.appendChild(nameWrap);
+      if (c.status === 'draft') {
+        const hint = document.createElement('div');
+        hint.textContent = '草稿活動不會出現在顧客公開頁';
+        hint.style.cssText = 'font-size:11px;color:#ffd76a;margin-top:2px';
+        nameTd.appendChild(hint);
+      }
+      tr.appendChild(nameTd);
+      tr.appendChild(ppaTd(PPA_STATUS_LABEL[c.status] || c.status));
+      tr.appendChild(ppaTd(c.public_code));
+      let sessCountLabel;
+      if (PPA.joinSessionsError) {
+        sessCountLabel = '無法取得';
+      } else if (!PPA.joinSessionsLoaded) {
+        sessCountLabel = '載入中…';
+      } else {
+        const sessCount = PPA.joinSessions.filter((s) => s.campaign_id === c.id).length;
+        sessCountLabel = PPA.joinSessionsTruncated ? `至少 ${sessCount}（依已載入場次清單計算，可能有更多）` : String(sessCount);
+      }
+      tr.appendChild(ppaTd(sessCountLabel));
+      tr.appendChild(ppaTd(ppaFmtDT(c.updated_at || c.created_at)));
+
+      const opTd = document.createElement('td');
+      const editBtn = ppaBtn('編輯', () => ppaOpenCampaignForm(c.id), { disabled: c.status === 'archived' });
+      if (c.status === 'archived') editBtn.title = '已封存活動不可編輯（archived immutable）';
+      opTd.appendChild(editBtn);
+      if (c.status === 'draft' || c.status === 'paused') {
+        opTd.appendChild(ppaBtn('發布', () => ppaCampaignSetStatus(c.id, 'published'), { cls: 'btn-primary' }));
+      }
+      if (c.status === 'published') {
+        opTd.appendChild(ppaBtn('暫停', () => ppaCampaignSetStatus(c.id, 'paused')));
+      }
+      if (c.status !== 'archived') {
+        opTd.appendChild(ppaBtn('封存', () => ppaCampaignSetStatus(c.id, 'archived')));
+      }
+      if (c.status !== 'archived') {
+        opTd.appendChild(ppaBtn('刪除', () => ppaDeleteCampaign(c.id), { cls: 'btn-danger' }));
+      }
+      tr.appendChild(opTd);
+      tbody.appendChild(tr);
+    });
+  }
+
+  window.ppaOpenCampaignForm = function ppaOpenCampaignForm(id) {
+    const c = id ? PPA.campaigns.find((x) => x.id === id) : null;
+    document.getElementById('ppa-campaign-id').value = c ? c.id : '';
+    document.getElementById('ppa-campaign-name').value = c ? c.name : '';
+    document.getElementById('ppa-campaign-desc').value = c ? (c.description || '') : '';
+    document.getElementById('ppa-campaign-status').value = c ? c.status : 'draft';
+    document.getElementById('ppa-campaign-modal-title').textContent = c ? '🎪 編輯活動' : '🎪 新增活動';
+    document.getElementById('ppa-campaign-name-err').style.display = 'none';
+    ppaOnCampaignStatusHint();
+    document.getElementById('ppa-campaign-status').onchange = ppaOnCampaignStatusHint;
+    ppaCampaignPayReset(c ? c.id : null);
+    showModal18('ppa-modal-campaign');
+  };
+
+  // ── R50：活動付款設定（沿用快閃預設／自訂）────────────────────────────
+  // 只有使用者實際變更過（dirty）才會在活動儲存成功後另外 PUT，未變更時活動
+  // 儲存流程與 R49 完全相同（不多送任何寫入請求）。
+  PPA.campPay = { campaignId: null, dirty: false, usable: [], loaded: false, mode: 'inherit', methods: [] };
+  const PPA_PAY_LABELS = { cash: '現金', linepay: 'LINE Pay', transfer: '轉帳', credit_card: '信用卡', platform: '平台付款' };
+  function ppaCampaignPayRenderMethods() {
+    const box = document.getElementById('ppa-campaign-paymethods');
+    const hint = document.getElementById('ppa-campaign-payhint');
+    const custom = document.getElementById('ppa-campaign-paymode-custom');
+    if (!box || !hint || !custom) return;
+    box.textContent = '';
+    box.style.display = custom.checked ? '' : 'none';
+    if (!PPA.campPay.loaded) { hint.textContent = custom.checked ? '讀取快閃付款設定中…' : ''; return; }
+    if (!PPA.campPay.usable.length) {
+      hint.textContent = '尚未在「💳 付款方式管理」儲存可用的快閃付款方式，目前只能沿用預設。';
+      if (custom.checked) { custom.checked = false; document.getElementById('ppa-campaign-paymode-inherit').checked = true; box.style.display = 'none'; }
+      return;
+    }
+    hint.textContent = custom.checked ? '只能選擇快閃預設中已啟用且可用的付款方式。' : '';
+    PPA.campPay.usable.forEach((code) => {
+      const lab = document.createElement('label');
+      lab.style.display = 'inline-block'; lab.style.marginRight = '12px';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox'; cb.value = code; cb.className = 'ppa-campaign-paymethod';
+      cb.checked = PPA.campPay.methods.includes(code);
+      cb.addEventListener('change', () => {
+        PPA.campPay.dirty = true;
+        PPA.campPay.methods = [...document.querySelectorAll('#ppa-campaign-paymethods .ppa-campaign-paymethod')].filter((x) => x.checked).map((x) => x.value);
+      });
+      lab.appendChild(cb);
+      lab.appendChild(document.createTextNode(' ' + (PPA_PAY_LABELS[code] || code)));
+      box.appendChild(lab);
+    });
+  }
+  async function ppaCampaignPayLoad(campaignId) {
+    try {
+      const url = campaignId ? `/api/popup-pickup/campaigns/${encodeURIComponent(campaignId)}/payment-settings` : '/api/popup-pickup/payment-settings';
+      const res = await apiFetch(url);
+      const json = await res.json();
+      if (!json.success || PPA.campPay.campaignId !== campaignId) return;
+      const d = json.data || {};
+      PPA.campPay.usable = Array.isArray(d.store_usable) ? d.store_usable : [];
+      if (campaignId && !PPA.campPay.dirty) {
+        PPA.campPay.mode = d.mode === 'custom' ? 'custom' : 'inherit';
+        PPA.campPay.methods = Array.isArray(d.methods) ? d.methods.slice() : [];
+        document.getElementById('ppa-campaign-paymode-custom').checked = PPA.campPay.mode === 'custom';
+        document.getElementById('ppa-campaign-paymode-inherit').checked = PPA.campPay.mode !== 'custom';
+      }
+      PPA.campPay.loaded = true;
+      ppaCampaignPayRenderMethods();
+    } catch (e) { /* 付款設定讀取失敗不影響活動本身的編輯與儲存 */ }
+  }
+  function ppaCampaignPayReset(campaignId) {
+    PPA.campPay = { campaignId, dirty: false, usable: [], loaded: false, mode: 'inherit', methods: [] };
+    const inh = document.getElementById('ppa-campaign-paymode-inherit');
+    const cus = document.getElementById('ppa-campaign-paymode-custom');
+    if (!inh || !cus) return;
+    inh.checked = true; cus.checked = false;
+    inh.onchange = () => { PPA.campPay.dirty = true; ppaCampaignPayRenderMethods(); };
+    cus.onchange = () => { PPA.campPay.dirty = true; ppaCampaignPayRenderMethods(); if (!PPA.campPay.loaded) ppaCampaignPayLoad(PPA.campPay.campaignId); };
+    ppaCampaignPayRenderMethods();
+    if (campaignId) ppaCampaignPayLoad(campaignId);
+  }
+  async function ppaCampaignPaySave(campaignId) {
+    if (!PPA.campPay.dirty || !campaignId) return true;
+    const custom = document.getElementById('ppa-campaign-paymode-custom').checked;
+    const body = custom ? { mode: 'custom', methods: PPA.campPay.methods } : { mode: 'inherit' };
+    try {
+      const res = await apiFetch(`/api/popup-pickup/campaigns/${encodeURIComponent(campaignId)}/payment-settings`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+      });
+      const json = await res.json();
+      if (!json.success) { showToast('活動已儲存，但付款設定未儲存：' + (json.message || '失敗'), 'error'); return false; }
+      return true;
+    } catch (e) { showToast('活動已儲存，但付款設定未儲存（網路錯誤）', 'error'); return false; }
+  }
+
+  // ── R50：💳 快閃付款方式管理 tab ─────────────────────────────────────
+  PPA.pay = { data: null, saving: false };
+  async function ppaLoadPayments() {
+    const status = document.getElementById('ppa-pay-status');
+    try {
+      const res = await apiFetch('/api/popup-pickup/payment-settings');
+      const json = await res.json();
+      if (!json.success) throw new Error(json.message || '載入失敗');
+      PPA.pay.data = json.data;
+      ppaRenderPayments();
+    } catch (e) {
+      if (status) status.textContent = '載入快閃付款設定失敗：' + e.message;
+    }
+    ppaLoadPaymentDiagnostics();
+  }
+  window.ppaLoadPayments = ppaLoadPayments;
+  // R51：金流連線診斷——只顯示「是否已設定」、模式與網址網域；任何金鑰／秘密都不會出現在回應中。
+  async function ppaLoadPaymentDiagnostics() {
+    const box = document.getElementById('ppa-pay-diag-body');
+    if (!box) return;
+    try {
+      const res = await apiFetch('/api/popup-pickup/payment-diagnostics');
+      const json = await res.json();
+      if (!json.success) throw new Error(json.message || '載入失敗');
+      ppaRenderPaymentDiagnostics(json.data);
+    } catch (e) { box.textContent = '無法取得金流診斷：' + e.message; }
+  }
+  function ppaRenderPaymentDiagnostics(d) {
+    const box = document.getElementById('ppa-pay-diag-body');
+    if (!box || !d) return;
+    box.textContent = '';
+    const line = (ok, text, warn) => {
+      const div = document.createElement('div');
+      div.className = 'ppa-pay-diag-line';
+      div.setAttribute('data-state', ok ? 'ok' : (warn ? 'warn' : 'bad'));
+      div.style.cssText = 'padding:2px 0;color:' + (ok ? 'var(--text-primary,#e2e8f0)' : (warn ? '#fbbf24' : '#ff9a9a'));
+      div.textContent = (ok ? '✅ ' : '⚠️ ') + text;
+      box.appendChild(div);
+    };
+    const lp = d.linepay || {};
+    const providerOk = lp.active && lp.has_channel_id && lp.has_channel_secret;
+    line(providerOk, providerOk ? `LINE Pay provider 已設定（${lp.mode === 'live' ? '正式模式' : '測試模式'}，沿用「系統設定 → 金流 API」）` : 'LINE Pay provider 尚未完成設定：請到「系統設定 → 金流 API」啟用並填入 Channel ID／Channel Secret');
+    if (providerOk && !lp.ready && lp.reason) line(false, lp.reason);
+    const app = d.app || {};
+    const envName = String(app.signing_secret_env || '');
+    line(true, '快閃付款回呼驗證：每筆付款一次性簽章（不依賴應用程式簽章秘密）');
+    line(!!app.signing_secret_configured, app.signing_secret_configured ? `應用程式簽章秘密 ${envName} 已設定` : `應用程式簽章秘密 ${envName} 尚未設定：系統登入目前使用內建預設值，請在部署環境設定並持久保存（不影響快閃付款）`, true);
+    // R52：PUBLIC_BASE_URL 精確狀態與可執行的設定步驟（只顯示公開網址，永不顯示任何秘密）。
+    const baseOk = app.public_base_state === 'ok' && (lp.mode !== 'live' || app.public_base_https);
+    if (app.public_base_state === 'ok') {
+      line(baseOk, baseOk ? `公開網址（${app.public_base_source}）：${app.public_base_value}` : `${app.public_base_source}=${app.public_base_value} 不是 https，正式模式無法使用 LINE Pay`);
+    } else if (app.public_base_state === 'invalid') {
+      line(false, `${app.public_base_source} 格式不正確：必須是 https://網域（不含路徑與結尾斜線）`);
+    } else {
+      line(false, lp.mode === 'live' ? '伺服器尚未設定 PUBLIC_BASE_URL：正式模式的快閃 LINE Pay 因此停用（fail closed）' : '尚未設定 PUBLIC_BASE_URL：測試模式暫以目前網域推導回呼網址；正式模式必須設定', lp.mode !== 'live');
+    }
+    if (!baseOk || app.public_base_state !== 'ok') {
+      const steps = document.createElement('ol');
+      steps.className = 'ppa-pay-diag-steps';
+      steps.style.cssText = 'margin:4px 0 6px 20px;padding:0;font-size:13px;color:var(--text-primary,#e2e8f0)';
+      [`在 Zeabur 服務的「環境變數」新增：${app.suggested_env_line || 'PUBLIC_BASE_URL=https://<目前對外網域>'}`,
+        '重新啟動（或重新部署）服務，讓環境變數生效',
+        '回到本頁重新整理，確認上方顯示「公開網址」為 ✅，再於下方啟用 LINE Pay 並儲存'].forEach((t) => {
+        const li = document.createElement('li'); li.textContent = t; steps.appendChild(li);
+      });
+      box.appendChild(steps);
+    }
+    const u = d.urls || {};
+    if (u.derived_base) line(true, '系統推導的建議回呼網址：' + u.suggested_line_callback + '（快閃：' + u.suggested_popup_confirm + '）');
+    [['Callback URL', u.provider_callback], ['Webhook URL', u.provider_webhook]].forEach(([label, info]) => {
+      if (!info || !info.url) return;
+      const stale = info.legacy_domain || info.mismatch;
+      line(!stale, stale ? `金流 API 內的 ${label} 指向 ${info.host}，與目前網域不一致——回呼網址可能已過期（系統不會自動修改，請 owner 確認後於「金流 API」更新）` : `金流 API 內的 ${label}：${info.url}`, true);
+    });
+    if (u.provider_urls_used_for_requests === false) {
+      const note = document.createElement('div');
+      note.style.cssText = 'padding-top:4px;font-size:12px;color:var(--text-secondary,#94a3b8)';
+      note.textContent = '說明：LINE Pay 付款的導回網址由系統每次依公開網址產生（快閃：/api/line-orders/popup-payment/linepay-confirm 與 /api/line-orders/popup-payment/linepay-cancel，不需在 LINE Pay 商家後台登錄）；「金流 API」內儲存的 Callback／Webhook 欄位目前只作為顯示與 LINE Pay 商家後台核對用。';
+      box.appendChild(note);
+    }
+  }
+  function ppaRenderPayments() {
+    const d = PPA.pay.data; if (!d) return;
+    const status = document.getElementById('ppa-pay-status');
+    status.textContent = d.configured
+      ? ('快閃付款設定已啟用：目前可用 ' + (d.store_usable.length ? d.store_usable.map((c) => PPA_PAY_LABELS[c] || c).join('、') : '（無）'))
+      : '尚未儲存快閃付款設定：快閃訂單目前沿用既有（R48）付款判斷。儲存後即改為快閃獨立規則。';
+    const tb = document.getElementById('ppa-pay-methods-tbody'); tb.textContent = '';
+    d.methods.forEach((m) => {
+      const tr = document.createElement('tr'); tr.setAttribute('data-pay-code', m.code);
+      tr.appendChild(ppaTd(m.label + (m.online ? '（線上）' : '')));
+      const tdE = document.createElement('td');
+      const cb = document.createElement('input'); cb.type = 'checkbox'; cb.className = 'ppa-pay-enabled'; cb.checked = !!m.enabled;
+      cb.setAttribute('aria-label', '啟用 ' + m.label);
+      // R51：轉帳／平台付款的可用性取決於「顧客看到的說明」，填寫後即可勾選（伺服器儲存時再驗證）；
+      // 需要金流 adapter 的方式（信用卡、未設定的 LINE Pay）未就緒時維持不可勾選。
+      if (!m.ready && !m.enabled && !(m.code === 'transfer' || m.code === 'platform')) cb.disabled = true;
+      tdE.appendChild(cb); tr.appendChild(tdE);
+      const tdR = document.createElement('td');
+      tdR.textContent = m.ready ? '✅ 可用' : ('⚠️ 尚未完成金流設定：' + (m.reason || ''));
+      tr.appendChild(tdR);
+      const tdD = document.createElement('td');
+      const inp = document.createElement('input'); inp.type = 'text'; inp.maxLength = 200; inp.className = 'ppa-pay-desc'; inp.value = m.description || '';
+      inp.setAttribute('aria-label', m.label + ' 顧客說明');
+      inp.style.width = '100%';
+      tdD.appendChild(inp); tr.appendChild(tdD);
+      tb.appendChild(tr);
+    });
+    const s = d.settings || {};
+    document.getElementById('ppa-pay-customer-choice').checked = s.customer_choice !== false;
+    document.getElementById('ppa-pay-online-only').checked = !!s.online_only;
+    document.getElementById('ppa-pay-fallback').checked = !!s.allow_fallback_cash;
+    document.getElementById('ppa-pay-expire-release').checked = s.expire_cancel_release !== false;
+    const t = document.getElementById('ppa-pay-timeout'); t.value = String(s.timeout_minutes || 15);
+    t.min = String(d.limits.timeout_min); t.max = String(d.limits.timeout_max);
+    const sel = document.getElementById('ppa-pay-default'); sel.textContent = '';
+    d.methods.forEach((m) => { const o = document.createElement('option'); o.value = m.code; o.textContent = m.label; if (m.code === s.default_method) o.selected = true; sel.appendChild(o); });
+    const ct = document.getElementById('ppa-pay-campaigns-tbody'); ct.textContent = '';
+    if (!d.campaigns.length) { const tr = document.createElement('tr'); const td = ppaTd('尚無活動'); td.colSpan = 4; tr.appendChild(td); ct.appendChild(tr); }
+    d.campaigns.forEach((c) => {
+      const tr = document.createElement('tr');
+      tr.appendChild(ppaTd(c.name)); tr.appendChild(ppaTd(c.status));
+      tr.appendChild(ppaTd(c.mode === 'custom' ? '自訂付款方式' : '沿用快閃預設'));
+      tr.appendChild(ppaTd(c.effective === null ? '（未設定快閃付款）' : (c.effective.length ? c.effective.map((x) => PPA_PAY_LABELS[x] || x).join('、') : '⚠️ 無可用付款方式，無法接單')));
+      ct.appendChild(tr);
+    });
+  }
+  window.ppaSavePayments = async function ppaSavePayments() {
+    if (PPA.pay.saving || !PPA.pay.data) return;
+    const msg = document.getElementById('ppa-pay-msg');
+    const methods = {};
+    document.querySelectorAll('#ppa-pay-methods-tbody tr[data-pay-code]').forEach((tr) => {
+      methods[tr.getAttribute('data-pay-code')] = { enabled: tr.querySelector('.ppa-pay-enabled').checked, description: tr.querySelector('.ppa-pay-desc').value };
+    });
+    const body = {
+      methods,
+      customer_choice: document.getElementById('ppa-pay-customer-choice').checked,
+      online_only: document.getElementById('ppa-pay-online-only').checked,
+      default_method: document.getElementById('ppa-pay-default').value,
+      timeout_minutes: parseInt(document.getElementById('ppa-pay-timeout').value, 10),
+      allow_fallback_cash: document.getElementById('ppa-pay-fallback').checked,
+      expire_cancel_release: document.getElementById('ppa-pay-expire-release').checked,
+    };
+    const btn = document.getElementById('ppa-pay-save-btn');
+    PPA.pay.saving = true; btn.disabled = true; msg.textContent = '儲存中…';
+    try {
+      const res = await apiFetch('/api/popup-pickup/payment-settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const json = await res.json();
+      if (!json.success) { msg.textContent = '未儲存：' + (json.message || '失敗'); return; }
+      PPA.pay.data = json.data; ppaRenderPayments(); msg.textContent = '已儲存快閃付款設定';
+    } catch (e) { msg.textContent = '網路錯誤：' + e.message; }
+    finally { PPA.pay.saving = false; btn.disabled = false; }
+  };
+  function ppaOnCampaignStatusHint() {
+    const s = document.getElementById('ppa-campaign-status').value;
+    document.getElementById('ppa-campaign-draft-hint').style.display = (s === 'draft') ? '' : 'none';
+  }
+  window.ppaCloseCampaignForm = function ppaCloseCampaignForm() { hideModal18('ppa-modal-campaign'); };
+
+  let ppaCampaignSaving = false;
+  window.ppaSaveCampaign = async function ppaSaveCampaign() {
+    if (ppaCampaignSaving) return;
+    const id = document.getElementById('ppa-campaign-id').value;
+    const name = document.getElementById('ppa-campaign-name').value.trim();
+    const errEl = document.getElementById('ppa-campaign-name-err');
+    if (!name) { errEl.textContent = '活動名稱必填'; errEl.style.display = ''; return; }
+    errEl.style.display = 'none';
+    const body = {
+      name,
+      description: document.getElementById('ppa-campaign-desc').value,
+      status: document.getElementById('ppa-campaign-status').value,
+    };
+    const btn = document.getElementById('ppa-campaign-save-btn');
+    ppaCampaignSaving = true; btn.disabled = true; btn.textContent = '儲存中…';
+    try {
+      const res = await apiFetch(id ? `/api/popup-pickup/campaigns/${encodeURIComponent(id)}` : '/api/popup-pickup/campaigns', {
+        method: id ? 'PATCH' : 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const json = await res.json();
+      if (!json.success) { showToast(json.message || '儲存失敗', 'error'); return; }
+      if (PPA.campPay && PPA.campPay.dirty) await ppaCampaignPaySave(id || (json.data && json.data.id));
+      showToast('已儲存', 'success');
+      ppaCloseCampaignForm();
+      ppaAfterMutation();
+    } catch (e) {
+      showToast('網路錯誤：' + e.message, 'error');
+    } finally {
+      ppaCampaignSaving = false; btn.disabled = false; btn.textContent = '儲存';
+    }
+  };
+
+  window.ppaCampaignSetStatus = function ppaCampaignSetStatus(id, status) {
+    return ppaOnce('campaign-status:' + id, () => ppaCampaignSetStatusNow(id, status));
+  };
+  async function ppaCampaignSetStatusNow(id, status) {
+    try {
+      const res = await apiFetch(`/api/popup-pickup/campaigns/${encodeURIComponent(id)}`, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status }),
+      });
+      const json = await res.json();
+      if (!json.success) { showToast(json.message || '更新失敗', 'error'); return; }
+      showToast('已更新狀態', 'success');
+      await ppaAfterMutation();
+    } catch (e) { showToast('網路錯誤：' + e.message, 'error'); }
+  }
+
+  window.ppaDeleteCampaign = async function ppaDeleteCampaign(id) {
+    const c = PPA.campaigns.find((x) => x.id === id);
+    if (!c) return;
+    if (!confirm(`確定要刪除活動「${c.name}」嗎？此動作無法復原。`)) return;
+    try {
+      const res = await apiFetch(`/api/popup-pickup/campaigns/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      const json = await res.json();
+      if (!json.success) {
+        // 後端因已有場次拒絕刪除時，顯示後端真實訊息，不假裝成功
+        showToast(json.message || '刪除失敗', 'error');
+        return;
+      }
+      showToast('已刪除', 'success');
+      ppaAfterMutation();
+    } catch (e) { showToast('網路錯誤：' + e.message, 'error'); }
+  };
+
+  function ppaEnsureCampaignFilterOptions() {
+    const sel = document.getElementById('ppa-session-filter-campaign');
+    if (!sel) return;
+    const cur = sel.value;
+    sel.innerHTML = '<option value="">全部活動</option>';
+    PPA.campaigns.forEach((c) => {
+      const o = document.createElement('option');
+      o.value = c.id; o.textContent = c.name;
+      sel.appendChild(o);
+    });
+    sel.value = cur;
+    // 同步場次/批次 modal 的活動下拉
+    [document.getElementById('ppa-session-campaign'), document.getElementById('ppa-batch-campaign')].forEach((s) => {
+      if (!s) return;
+      const v = s.value;
+      s.innerHTML = '';
+      PPA.campaigns.filter((c) => c.status !== 'archived').forEach((c) => {
+        const o = document.createElement('option');
+        o.value = c.id; o.textContent = c.name + (c.status === 'draft' ? '（草稿）' : '');
+        s.appendChild(o);
+      });
+      // R54.3：編輯中場次的所屬活動若不在可選清單（已封存），保留「僅顯示原資料」選項，
+      // 不得落到第一個活動或空白。
+      if (s.id === 'ppa-session-campaign' && PPA.editingSessionCampaignId && PPA.editingSessionCampaignId === v) ppaEnsureSessionCampaignOption(s, v);
+      if (v) s.value = v;
+    });
+  }
+  function ppaEnsureSessionCampaignOption(sel, campaignId) {
+    if (!campaignId || Array.from(sel.options).some((o) => o.value === String(campaignId))) return;
+    const c = PPA.campaigns.find((x) => x.id === campaignId);
+    const opt = document.createElement('option');
+    opt.value = campaignId;
+    opt.textContent = (c ? c.name : '（找不到的活動）') + '（已封存，僅顯示原資料）';
+    sel.insertBefore(opt, sel.firstChild);
+  }
+
+  // ═══════════════════════════════════════════════════════════════════
+  // 取貨地點 Locations
+  // ═══════════════════════════════════════════════════════════════════
+  window.ppaLoadLocations = async function ppaLoadLocations(opts) {
+    const myGen = ++PPA.gen.locations;
+    const tbody = document.getElementById('ppa-locations-tbody');
+    const silent = !!(opts && opts.silent) && !!PPA.rendered.locations;
+    if (tbody && !silent) tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;padding:40px;color:var(--text-muted,#64748b)">載入中…</td></tr>';
+    try {
+      const c = ppaController('locations');
+      const res = await apiFetch('/api/popup-pickup/locations', { signal: c.signal });
+      const json = await res.json();
+      if (myGen !== PPA.gen.locations) return;
+      if (!json.success) throw new Error(json.message || '載入失敗');
+      PPA.locations = json.data || [];
+      if (!PPA.joinSessionsLoaded || silent) await ppaLoadJoinSessions();
+      ppaRenderLocations();
+      PPA.rendered.locations = true;
+      ppaEnsureLocationSelectOptions();
+    } catch (e) {
+      if (e.name === 'AbortError' || myGen !== PPA.gen.locations) return;
+      if (tbody) {
+        tbody.innerHTML = '';
+        const tr = document.createElement('tr'); const td = document.createElement('td');
+        td.colSpan = 6; td.style.cssText = 'text-align:center;padding:24px;color:#ff9a9a;cursor:pointer';
+        td.textContent = '載入失敗：' + e.message + '（點此重試）';
+        td.addEventListener('click', ppaLoadLocations);
+        tr.appendChild(td); tbody.appendChild(tr);
+      }
+    }
+  };
+
+  function ppaRenderLocations() {
+    const tbody = document.getElementById('ppa-locations-tbody');
+    if (!tbody) return;
+    tbody.innerHTML = '';
+    if (PPA.locations.length === 0) {
+      const tr = document.createElement('tr'); const td = document.createElement('td');
+      td.colSpan = 6; td.style.cssText = 'text-align:center;padding:40px;color:var(--text-muted,#64748b)';
+      td.textContent = '目前沒有任何取貨地點';
+      tr.appendChild(td); tbody.appendChild(tr);
+      return;
+    }
+    const usageCount = {};
+    if (PPA.joinSessionsLoaded) {
+      PPA.joinSessions.forEach((s) => { usageCount[s.location_id] = (usageCount[s.location_id] || 0) + 1; });
+    }
+    PPA.locations.forEach((loc) => {
+      const tr = document.createElement('tr');
+      tr.appendChild(ppaTd(loc.name));
+      tr.appendChild(ppaTd(loc.address));
+      const regTd = ppaTd(loc.city && loc.district ? `${loc.city} ${loc.district}` : '⚠️ 地區待補');
+      if (!(loc.city && loc.district)) regTd.title = '請編輯此地點補上縣市與行政區，顧客端才會出現在正確的地區分組';
+      tr.appendChild(regTd);
+      let usageLabel = '—';
+      if (PPA.joinSessionsError) usageLabel = '無法取得';
+      else if (!PPA.joinSessionsLoaded) usageLabel = '載入中…';
+      else if (usageCount[loc.id]) usageLabel = `${usageCount[loc.id]} 場次使用中`;
+      tr.appendChild(ppaTd(usageLabel));
+      tr.appendChild(ppaTd(loc.active ? '啟用中' : '已停用'));
+      const opTd = document.createElement('td');
+      opTd.appendChild(ppaBtn('複製地址', () => ppaCopyText(loc.address)));
+      opTd.appendChild(ppaBtn('開啟地圖', () => ppaOpenMap(loc)));
+      opTd.appendChild(ppaBtn('編輯', () => ppaOpenLocationForm(loc.id)));
+      if (loc.active) opTd.appendChild(ppaBtn('停用', () => ppaDeleteLocation(loc.id), { cls: 'btn-danger' }));
+      tr.appendChild(opTd);
+      tbody.appendChild(tr);
+    });
+  }
+
+  window.ppaCopyText = function ppaCopyText(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(() => showToast('已複製', 'success')).catch(() => showToast('複製失敗', 'error'));
+    } else {
+      showToast('此瀏覽器不支援複製', 'error');
+    }
+  };
+
+  window.ppaOpenMap = function ppaOpenMap(loc) {
+    // 安全 encode，避免使用未驗證的 javascript: URL；一律走 Google Maps 標準查詢網址
+    const q = loc.lat != null && loc.lng != null ? `${loc.lat},${loc.lng}` : loc.address;
+    const url = 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(q);
+    window.open(url, '_blank', 'noopener,noreferrer');
+  };
+
+  window.ppaOpenLocationForm = function ppaOpenLocationForm(id) {
+    const loc = id ? PPA.locations.find((x) => x.id === id) : null;
+    document.getElementById('ppa-location-id').value = loc ? loc.id : '';
+    document.getElementById('ppa-location-name').value = loc ? loc.name : '';
+    document.getElementById('ppa-location-address').value = loc ? loc.address : '';
+    document.getElementById('ppa-location-note').value = loc ? (loc.address_note || '') : '';
+    document.getElementById('ppa-location-lat').value = (loc && loc.lat != null) ? loc.lat : '';
+    document.getElementById('ppa-location-lng').value = (loc && loc.lng != null) ? loc.lng : '';
+    document.getElementById('ppa-location-modal-title').textContent = loc ? '📍 編輯地點' : '📍 新增地點';
+    ppaLocationResetGeo(loc);
+    showModal18('ppa-modal-location');
+  };
+  window.ppaCloseLocationForm = function ppaCloseLocationForm() { hideModal18('ppa-modal-location'); };
+
+  // ── R51：快閃取餐地點 × Google 地圖 ─────────────────────────────────────
+  // 沿用「外送費設定」既有能力：ensureGoogleMapsSdk()（同一個 Browser Key 端點、同一份
+  // SDK 實例）、_geolocateFriendly()、/api/maps/reverse-geocode。不建立第二份 API Key、
+  // 不改動外送費設定的地圖 modal 狀態。地圖無法載入時，所有欄位仍可手動輸入並儲存。
+  PPA.geo = { catalog: null, catalogPromise: null, map: null, marker: null, sdk: null, placesService: null, autocomplete: null, gen: 0 };
+  function ppaGeoStatus(text, tone) {
+    const el = document.getElementById('ppa-location-map-status');
+    if (!el) return;
+    el.textContent = text || '';
+    el.style.color = tone === 'error' ? '#ff9a9a' : (tone === 'ok' ? '#4ade80' : 'var(--text-secondary,#94a3b8)');
+  }
+  function ppaLoadRegionCatalog() {
+    if (PPA.geo.catalog) return Promise.resolve(PPA.geo.catalog);
+    if (PPA.geo.catalogPromise) return PPA.geo.catalogPromise;
+    PPA.geo.catalogPromise = apiFetch('/api/popup-pickup/regions').then((r) => r.json()).then((j) => {
+      PPA.geo.catalog = (j && j.success && Array.isArray(j.data)) ? j.data : [];
+      return PPA.geo.catalog;
+    }).catch(() => { PPA.geo.catalogPromise = null; return []; });
+    return PPA.geo.catalogPromise;
+  }
+  function ppaFillCitySelect(city, district) {
+    const cs = document.getElementById('ppa-location-city');
+    if (!cs) return;
+    cs.textContent = '';
+    const o0 = document.createElement('option'); o0.value = ''; o0.textContent = '（地區待補）'; cs.appendChild(o0);
+    (PPA.geo.catalog || []).forEach((c) => { const o = document.createElement('option'); o.value = c.city; o.textContent = c.city; cs.appendChild(o); });
+    if (city && !(PPA.geo.catalog || []).some((c) => c.city === city)) { const o = document.createElement('option'); o.value = city; o.textContent = city; cs.appendChild(o); }
+    cs.value = city || '';
+    ppaFillDistrictSelect(district);
+  }
+  function ppaFillDistrictSelect(district) {
+    const cs = document.getElementById('ppa-location-city');
+    const ds = document.getElementById('ppa-location-district');
+    if (!cs || !ds) return;
+    ds.textContent = '';
+    const o0 = document.createElement('option'); o0.value = ''; o0.textContent = '（地區待補）'; ds.appendChild(o0);
+    const c = (PPA.geo.catalog || []).find((x) => x.city === cs.value);
+    (c ? c.districts : []).forEach((d) => { const o = document.createElement('option'); o.value = d; o.textContent = d; ds.appendChild(o); });
+    if (district && !(c && c.districts.includes(district))) { const o = document.createElement('option'); o.value = district; o.textContent = district; ds.appendChild(o); }
+    ds.value = district || '';
+  }
+  window.ppaLocationCityChanged = function ppaLocationCityChanged() { ppaFillDistrictSelect(''); };
+  function ppaLocationResetGeo(loc) {
+    PPA.geo.gen++;
+    const g = PPA.geo.gen;
+    document.getElementById('ppa-location-place-id').value = loc ? (loc.place_id || '') : '';
+    document.getElementById('ppa-location-postal').value = loc ? (loc.postal_code || '') : '';
+    document.getElementById('ppa-location-search').value = '';
+    const rl = document.getElementById('ppa-location-search-results'); if (rl) { rl.textContent = ''; rl.style.display = 'none'; }
+    const adv = document.getElementById('ppa-location-advanced'); if (adv) adv.open = false;
+    const mapEl = document.getElementById('ppa-location-map'); if (mapEl) { mapEl.style.display = 'none'; mapEl.textContent = ''; }
+    PPA.geo.map = null; PPA.geo.marker = null; PPA.geo.placesService = null; PPA.geo.autocomplete = null;
+    ppaGeoStatus('可直接手動輸入地址；開啟地圖後可搜尋、拖曳定位點微調位置。');
+    const city = loc ? (loc.city || '') : ''; const district = loc ? (loc.district || '') : '';
+    ppaFillCitySelect(city, district);
+    ppaLoadRegionCatalog().then(() => { if (g === PPA.geo.gen) ppaFillCitySelect(document.getElementById('ppa-location-city').value || city, document.getElementById('ppa-location-district').value || district); });
+  }
+  // 由 Google address_components／reverse-geocode geo 推出「權威清單內」的縣市與行政區。
+  function ppaRegionFromNames(names, postal) {
+    const cat = PPA.geo.catalog || [];
+    const norm = (x) => String(x || '').trim().replace(/^台/, '臺').replace(/^桃園縣$/, '桃園市');
+    const list = names.map((n) => String(n || '').trim()).filter(Boolean);
+    let city = null;
+    for (const n of list) { const c = cat.find((x) => x.city === n || x.city === norm(n)); if (c) { city = c; break; } }
+    let district = '';
+    if (city) for (const n of list) { if (city.districts.includes(n)) { district = n; break; } }
+    return { city: city ? city.city : '', district, postal_code: /^\d{3}(\d{2,3})?$/.test(String(postal || '')) ? String(postal) : '' };
+  }
+  function ppaRegionFromComponents(components) {
+    const pick = (t) => (components || []).filter((c) => Array.isArray(c.types) && c.types.includes(t)).map((c) => c.long_name);
+    const names = [].concat(pick('administrative_area_level_1'), pick('administrative_area_level_2'), pick('locality'), pick('administrative_area_level_3'), pick('sublocality_level_1'), pick('sublocality'));
+    return ppaRegionFromNames(names, (pick('postal_code')[0] || ''));
+  }
+  // 一次套用（地址、座標、縣市、行政區、郵遞區號、Place ID 同時更新，避免只改一半）。
+  function ppaApplyGeoResult(r, sourceLabel) {
+    if (!r) return;
+    if (typeof r.lat === 'number' && typeof r.lng === 'number' && Number.isFinite(r.lat) && Number.isFinite(r.lng)) {
+      document.getElementById('ppa-location-lat').value = Number(r.lat.toFixed(7));
+      document.getElementById('ppa-location-lng').value = Number(r.lng.toFixed(7));
+    }
+    if (r.address) document.getElementById('ppa-location-address').value = String(r.address).slice(0, 500);
+    if (r.name && !document.getElementById('ppa-location-name').value.trim()) document.getElementById('ppa-location-name').value = String(r.name).slice(0, 200);
+    document.getElementById('ppa-location-place-id').value = r.placeId ? String(r.placeId).slice(0, 300) : '';
+    if (r.region && r.region.city) {
+      ppaFillCitySelect(r.region.city, r.region.district || '');
+      if (r.region.postal_code) document.getElementById('ppa-location-postal').value = r.region.postal_code;
+    }
+    if (PPA.geo.marker && typeof r.lat === 'number') {
+      const pos = { lat: r.lat, lng: r.lng };
+      try { PPA.geo.marker.setPosition(pos); PPA.geo.map.panTo(pos); } catch (e) {}
+    }
+    const reg = r.region && r.region.city ? `${r.region.city}${r.region.district ? ' ' + r.region.district : ''}` : '地區待補（請手動選擇縣市／行政區）';
+    ppaGeoStatus(`✅ ${sourceLabel}：已帶入地址與座標（${reg}），可再手動修改，記得按「儲存」。`, 'ok');
+  }
+  async function ppaEnsureMapsReady() {
+    await ppaLoadRegionCatalog();
+    const ok = await ensureGoogleMapsSdk();
+    if (!ok) ppaGeoStatus('⚠️ Google 地圖目前無法載入（可能尚未設定 Browser Key 或網路異常）。仍可手動輸入地址、縣市、行政區與經緯度並儲存。', 'error');
+    return ok;
+  }
+  // regionOnly=true：只補縣市／行政區／郵遞區號（用於「已選定搜尋結果、但結果沒有行政區資料」，
+  // 不可覆蓋使用者剛選的地址與 Place ID）。
+  function ppaReverseGeocode(lat, lng, regionOnly) {
+    const g = PPA.geo.gen;
+    const done = (r) => {
+      if (g !== PPA.geo.gen) return;
+      if (!regionOnly) { ppaApplyGeoResult(r, '依定位點反查地址'); return; }
+      if (r && r.region && r.region.city) {
+        ppaFillCitySelect(r.region.city, r.region.district || '');
+        if (r.region.postal_code && !document.getElementById('ppa-location-postal').value) document.getElementById('ppa-location-postal').value = r.region.postal_code;
+        ppaGeoStatus(`✅ 已帶入縣市／行政區（${r.region.city}${r.region.district ? ' ' + r.region.district : ''}），可再手動修改，記得按「儲存」。`, 'ok');
+      }
+    };
+    try {
+      if (window.google && window.google.maps && window.google.maps.Geocoder) {
+        new google.maps.Geocoder().geocode({ location: { lat, lng } }, (results, status) => {
+          if (status === 'OK' && results && results[0]) {
+            done({ lat, lng, address: results[0].formatted_address || '', placeId: '', region: ppaRegionFromComponents(results[0].address_components) });
+          } else { ppaServerReverseGeocode(lat, lng, done, regionOnly); }
+        });
+        return;
+      }
+    } catch (e) {}
+    ppaServerReverseGeocode(lat, lng, done, regionOnly);
+  }
+  function ppaServerReverseGeocode(lat, lng, done, regionOnly) {
+    apiFetch('/api/maps/reverse-geocode', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ lat, lng }) })
+      .then((r) => r.json()).then((j) => {
+        if (j && j.success) done({ lat, lng, address: j.formatted_address || '', placeId: '', region: ppaRegionFromNames([j.geo && j.geo.region, j.geo && j.geo.city, j.geo && j.geo.district], j.geo && j.geo.postal_code) });
+        else ppaReverseFailed(lat, lng, done, regionOnly);
+      }).catch(() => ppaReverseFailed(lat, lng, done, regionOnly));
+  }
+  function ppaReverseFailed(lat, lng, done, regionOnly) {
+    if (regionOnly) { ppaGeoStatus('⚠️ 已帶入搜尋結果，但無法判斷縣市／行政區，請手動選擇。', 'error'); return; }
+    done({ lat, lng, placeId: '' });
+    ppaGeoStatus('⚠️ 已更新座標，但無法反查地址，請手動確認地址與縣市／行政區。', 'error');
+  }
+  window.ppaLocationOpenMap = async function ppaLocationOpenMap() {
+    const g = PPA.geo.gen;
+    ppaGeoStatus('地圖載入中…');
+    const ok = await ppaEnsureMapsReady();
+    if (!ok || g !== PPA.geo.gen) return false;
+    const el = document.getElementById('ppa-location-map');
+    if (PPA.geo.map) { el.style.display = 'block'; return true; }
+    const lat = parseFloat(document.getElementById('ppa-location-lat').value);
+    const lng = parseFloat(document.getElementById('ppa-location-lng').value);
+    const has = Number.isFinite(lat) && Number.isFinite(lng);
+    const center = has ? { lat, lng } : { lat: 24.9639, lng: 121.2248 };
+    el.style.display = 'block';
+    PPA.geo.map = new google.maps.Map(el, { center, zoom: has ? 18 : 12, mapTypeId: 'roadmap' });
+    PPA.geo.marker = new google.maps.Marker({ position: center, map: PPA.geo.map, draggable: true });
+    PPA.geo.marker.addListener('dragend', () => {
+      const p = PPA.geo.marker.getPosition();
+      ppaGeoStatus('定位點已移動，反查地址中…');
+      ppaReverseGeocode(p.lat(), p.lng());
+    });
+    try {
+      const input = document.getElementById('ppa-location-search');
+      if (google.maps.places && google.maps.places.Autocomplete && input) {
+        PPA.geo.autocomplete = new google.maps.places.Autocomplete(input, { fields: ['place_id', 'name', 'formatted_address', 'geometry', 'address_components'], componentRestrictions: { country: 'tw' } });
+        PPA.geo.autocomplete.addListener('place_changed', () => {
+          const pl = PPA.geo.autocomplete.getPlace();
+          if (pl && pl.geometry && pl.geometry.location) ppaApplyPlace(pl, '搜尋結果');
+        });
+      }
+    } catch (e) {}
+    ppaGeoStatus(has ? '已定位到儲存的座標，可拖曳定位點微調。' : '尚未設定座標：請搜尋地點，或拖曳定位點到正確位置。');
+    return true;
+  };
+  function ppaApplyPlace(pl, label) {
+    const loc = pl.geometry.location;
+    const lat = typeof loc.lat === 'function' ? loc.lat() : loc.lat;
+    const lng = typeof loc.lng === 'function' ? loc.lng() : loc.lng;
+    const region = Array.isArray(pl.address_components) && pl.address_components.length ? ppaRegionFromComponents(pl.address_components) : null;
+    ppaApplyGeoResult({ lat, lng, address: pl.formatted_address || '', name: pl.name || '', placeId: pl.place_id || '', region }, label);
+    if (!region || !region.city) ppaReverseGeocode(lat, lng, true);
+  }
+  window.ppaLocationSearch = async function ppaLocationSearch() {
+    const q = document.getElementById('ppa-location-search').value.trim();
+    if (!q) { ppaGeoStatus('請先輸入商家、地址或地標', 'error'); return; }
+    const ok = await ppaLocationOpenMap();
+    if (!ok) return;
+    const g = PPA.geo.gen;
+    ppaGeoStatus('搜尋中…');
+    const list = document.getElementById('ppa-location-search-results');
+    list.textContent = ''; list.style.display = 'none';
+    try {
+      if (!PPA.geo.placesService) PPA.geo.placesService = new google.maps.places.PlacesService(PPA.geo.map);
+      PPA.geo.placesService.textSearch({ query: q, location: PPA.geo.map.getCenter() }, (results, status) => {
+        if (g !== PPA.geo.gen) return;
+        if (status === google.maps.places.PlacesServiceStatus.OK && results && results.length) {
+          if (results.length === 1) { ppaApplyPlace(results[0], '搜尋結果'); return; }
+          results.slice(0, 5).forEach((r, i) => {
+            const b = document.createElement('button');
+            b.type = 'button'; b.className = 'ppa-geo-result';
+            b.style.cssText = 'display:block;width:100%;text-align:left;padding:8px 10px;background:transparent;border:0;border-bottom:1px solid var(--border,#334155);color:inherit;cursor:pointer';
+            b.textContent = `${i + 1}. ${r.name || '（無名稱）'} — ${r.formatted_address || ''}`;
+            b.addEventListener('click', () => { list.textContent = ''; list.style.display = 'none'; ppaApplyPlace(r, '搜尋結果'); });
+            list.appendChild(b);
+          });
+          list.style.display = 'block';
+          ppaGeoStatus(`搜尋到 ${Math.min(results.length, 5)} 個結果，請選擇：`);
+        } else {
+          ppaGeoStatus('找不到符合的地點，請改用完整地址或附近地標搜尋；也可以直接手動輸入。', 'error');
+        }
+      });
+    } catch (e) { ppaGeoStatus('搜尋發生錯誤，可改用手動輸入：' + e.message, 'error'); }
+  };
+  window.ppaLocationUseCurrent = function ppaLocationUseCurrent() {
+    const g = PPA.geo.gen;
+    ppaGeoStatus('取得目前位置中…');
+    _geolocateFriendly((lat, lng) => {
+      if (g !== PPA.geo.gen) return;
+      ppaApplyGeoResult({ lat, lng, placeId: '' }, '目前位置');
+      ppaReverseGeocode(lat, lng);
+    }, (msg) => ppaGeoStatus('❌ ' + msg, 'error'));
+  };
+  window.ppaLocationMapType = async function ppaLocationMapType(type) {
+    const ok = PPA.geo.map ? true : await ppaLocationOpenMap();
+    if (!ok || !PPA.geo.map) return;
+    PPA.geo.map.setMapTypeId(type === 'satellite' ? 'satellite' : 'roadmap');
+  };
+
+  let ppaLocationSaving = false;
+  window.ppaSaveLocation = async function ppaSaveLocation() {
+    if (ppaLocationSaving) return;
+    const id = document.getElementById('ppa-location-id').value;
+    const name = document.getElementById('ppa-location-name').value.trim();
+    const address = document.getElementById('ppa-location-address').value.trim();
+    if (!name || !address) { showToast('地點名稱與地址為必填', 'error'); return; }
+    const latRaw = document.getElementById('ppa-location-lat').value;
+    const lngRaw = document.getElementById('ppa-location-lng').value;
+    // 不得用空白字串覆蓋既有合法座標：只有真的輸入了值才送出該欄位
+    const body = { name, address, address_note: document.getElementById('ppa-location-note').value };
+    // R51：地區與 Place ID 與其他欄位同一次請求原子儲存（伺服器依權威行政區清單驗證）。
+    body.city = document.getElementById('ppa-location-city').value || '';
+    body.district = document.getElementById('ppa-location-district').value || '';
+    body.postal_code = document.getElementById('ppa-location-postal').value.trim();
+    body.place_id = document.getElementById('ppa-location-place-id').value.trim();
+    if (latRaw !== '' || lngRaw !== '') {
+      body.lat = latRaw === '' ? null : Number(latRaw);
+      body.lng = lngRaw === '' ? null : Number(lngRaw);
+    }
+    const btn = document.getElementById('ppa-location-save-btn');
+    ppaLocationSaving = true; btn.disabled = true; btn.textContent = '儲存中…';
+    try {
+      const res = await apiFetch(id ? `/api/popup-pickup/locations/${encodeURIComponent(id)}` : '/api/popup-pickup/locations', {
+        method: id ? 'PATCH' : 'POST',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+      });
+      const json = await res.json();
+      if (!json.success) { showToast(json.message || '儲存失敗', 'error'); return; }
+      showToast('已儲存', 'success');
+      ppaCloseLocationForm();
+      ppaAfterMutation(); if (PPA.tab !== 'locations') ppaLoadLocations({ silent: true });
+    } catch (e) { showToast('網路錯誤：' + e.message, 'error'); }
+    finally { ppaLocationSaving = false; btn.disabled = false; btn.textContent = '儲存'; }
+  };
+
+  window.ppaDeleteLocation = async function ppaDeleteLocation(id) {
+    const loc = PPA.locations.find((x) => x.id === id);
+    if (!loc) return;
+    const inUse = PPA.joinSessions.some((s) => s.location_id === id);
+    if (!confirm(inUse ? `此地點目前有場次使用中，仍要停用「${loc.name}」嗎？` : `確定要停用地點「${loc.name}」嗎？`)) return;
+    try {
+      const res = await apiFetch(`/api/popup-pickup/locations/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      const json = await res.json();
+      if (!json.success) { showToast(json.message || '停用失敗', 'error'); return; }
+      showToast('已停用', 'success');
+      ppaAfterMutation(); if (PPA.tab !== 'locations') ppaLoadLocations({ silent: true });
+    } catch (e) { showToast('網路錯誤：' + e.message, 'error'); }
+  };
+
+  function ppaEnsureLocationSelectOptions() {
+    [document.getElementById('ppa-session-location'), document.getElementById('ppa-batch-location')].forEach((s) => {
+      if (!s) return;
+      const v = s.value;
+      s.innerHTML = '';
+      PPA.locations.filter((l) => l.active).forEach((l) => {
+        const o = document.createElement('option');
+        o.value = l.id; o.textContent = l.name + '（' + l.address + '）';
+        s.appendChild(o);
+      });
+      if (v) s.value = v;
+    });
+  }
+
+  // ═══════════════════════════════════════════════════════════════════
+  // 場次 Sessions
+  // ═══════════════════════════════════════════════════════════════════
+  window.ppaLoadSessions = async function ppaLoadSessions(opts) {
+    const myGen = ++PPA.gen.sessions;
+    const tbody = document.getElementById('ppa-sessions-tbody');
+    const silent = !!(opts && opts.silent) && !!PPA.rendered.sessions;
+    if (tbody && !silent) tbody.innerHTML = '<tr><td colspan="10" style="text-align:center;padding:40px;color:var(--text-muted,#64748b)">載入中…</td></tr>';
+    const params = new URLSearchParams();
+    const campaignId = document.getElementById('ppa-session-filter-campaign');
+    const status = document.getElementById('ppa-session-filter-status');
+    const from = document.getElementById('ppa-session-filter-from');
+    const to = document.getElementById('ppa-session-filter-to');
+    if (campaignId && campaignId.value) params.set('campaign_id', campaignId.value);
+    if (status && status.value) params.set('status', status.value);
+    if (from && from.value) params.set('date_from', from.value);
+    if (to && to.value) params.set('date_to', to.value);
+    params.set('limit', '100');
+    try {
+      const c = ppaController('sessions');
+      const res = await apiFetch('/api/popup-pickup/sessions?' + params.toString(), { signal: c.signal });
+      const json = await res.json();
+      if (myGen !== PPA.gen.sessions) return;
+      if (!json.success) throw new Error(json.message || '載入失敗');
+      PPA.sessions = json.data || [];
+      ppaRenderSessions();
+      PPA.rendered.sessions = true;
+    } catch (e) {
+      if (e.name === 'AbortError' || myGen !== PPA.gen.sessions) return;
+      if (tbody) {
+        tbody.innerHTML = '';
+        const tr = document.createElement('tr'); const td = document.createElement('td');
+        td.colSpan = 10; td.style.cssText = 'text-align:center;padding:24px;color:#ff9a9a;cursor:pointer';
+        td.textContent = '載入失敗：' + e.message + '（點此重試）';
+        td.addEventListener('click', ppaLoadSessions);
+        tr.appendChild(td); tbody.appendChild(tr);
+      }
+    }
+  };
+
+  function ppaCampaignName(id) {
+    const c = PPA.campaigns.find((x) => x.id === id);
+    return c ? c.name : id;
+  }
+
+  function ppaRenderSessions() {
+    const tbody = document.getElementById('ppa-sessions-tbody');
+    if (!tbody) return;
+    tbody.innerHTML = '';
+    if (PPA.sessions.length === 0) {
+      const tr = document.createElement('tr'); const td = document.createElement('td');
+      td.colSpan = 10; td.style.cssText = 'text-align:center;padding:40px;color:var(--text-muted,#64748b)';
+      td.textContent = '目前沒有符合條件的場次';
+      tr.appendChild(td); tbody.appendChild(tr);
+      return;
+    }
+    PPA.sessions.forEach((s) => {
+      const tr = document.createElement('tr');
+      tr.appendChild(ppaTd(s.name));
+      tr.appendChild(ppaTd(ppaCampaignName(s.campaign_id)));
+      tr.appendChild(ppaTd(`${s.pickup_date} ${s.pickup_start_time}-${s.pickup_end_time}`));
+      tr.appendChild(ppaTd(`${ppaFmtDT(s.order_open_at)} ~ ${ppaFmtDT(s.order_cutoff_at)}`));
+      tr.appendChild(ppaTd(s.place_name));
+      const statusTd = document.createElement('td');
+      const statusMain = document.createElement('div');
+      statusMain.textContent = PPA_STATUS_LABEL[s.status] || s.status;
+      statusTd.appendChild(statusMain);
+      // raw status（店家設定的狀態）與 effective_state（伺服器依目前時間算出的
+      // 實際可下單狀態）是兩個不同欄位，不可混為一談（六.3 要求）。
+      if (s.status === 'published' && s.effective_state && s.effective_state !== 'invalid') {
+        const eff = document.createElement('div');
+        eff.style.cssText = 'font-size:11px;color:var(--text-muted,#64748b)';
+        eff.textContent = PPA_EFFECTIVE_LABEL[s.effective_state] || s.effective_state;
+        statusTd.appendChild(eff);
+      }
+      tr.appendChild(statusTd);
+      // API 目前已提供真實 order_count/remaining_orders/is_full（H1.4.12
+      // Phase 3C：管理端與 checkout 共用同一顆權威計數函式），不再顯示
+      // 「未提供」佔位文字。
+      const orderCountTd = document.createElement('td');
+      const hasCap = s.max_orders != null && s.max_orders > 0;
+      if (!hasCap) {
+        orderCountTd.textContent = `已下單 ${s.order_count} ／不限量`;
+      } else {
+        const label = document.createElement('span');
+        label.textContent = `已下單 ${s.order_count} ／上限 ${s.max_orders} ／剩餘 ${s.remaining_orders}`;
+        orderCountTd.appendChild(label);
+        if (s.is_full) {
+          const full = document.createElement('span');
+          full.textContent = '已額滿';
+          full.style.cssText = 'margin-left:6px;color:#fff;background:#dc2626;border-radius:4px;padding:1px 6px;font-size:11px;font-weight:600';
+          orderCountTd.appendChild(full);
+        }
+      }
+      tr.appendChild(orderCountTd);
+      tr.appendChild(ppaTd(s.public_code));
+      tr.appendChild(ppaTd(s.product_scope === 'all_takeout' ? '所有外帶商品' : `指定商品（${(s.products || []).length}）`));
+      const opTd = document.createElement('td');
+      opTd.appendChild(ppaBtn('編輯', () => ppaOpenSessionForm(s.id)));
+      if (s.status === 'draft' || s.status === 'paused') opTd.appendChild(ppaBtn('發布', () => ppaSessionQuickStatus(s, 'published'), { cls: 'btn-primary' }));
+      if (s.status === 'published') opTd.appendChild(ppaBtn('暫停', () => ppaSessionQuickStatus(s, 'paused')));
+      if (s.status !== 'cancelled' && s.status !== 'archived') opTd.appendChild(ppaBtn('取消', () => ppaSessionQuickStatus(s, 'cancelled')));
+      if (s.status !== 'archived') opTd.appendChild(ppaBtn('刪除', () => ppaDeleteSession(s.id), { cls: 'btn-danger' }));
+      tr.appendChild(opTd);
+      tbody.appendChild(tr);
+    });
+  }
+
+  // 快速狀態變更：走跟表單相同的 revision + 409 確認流程
+  window.ppaSessionQuickStatus = function ppaSessionQuickStatus(s, status) {
+    return ppaOnce('session-status:' + s.id, () => ppaPatchSession(s.id, { expected_revision: s.revision, status }, s));
+  };
+
+  async function ppaPatchSession(id, body, sForConfirm) {
+    try {
+      const res = await apiFetch(`/api/popup-pickup/sessions/${encodeURIComponent(id)}`, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+      });
+      const json = await res.json();
+      if (json.success) {
+        showToast('已更新', 'success');
+        await ppaAfterMutation();
+        return true;
+      }
+      if (json.error === 'POPUP_SESSION_REVISION_CONFLICT') {
+        showToast('資料已被其他操作更新，正在重新整理…', 'error');
+        await ppaAfterMutation();
+        return false;
+      }
+      if (json.error === 'POPUP_SESSION_CHANGE_CONFIRM_REQUIRED') {
+        const reason = prompt(`此場次已有 ${json.affected_order_count} 筆訂單，修改重要欄位需要輸入變更原因以二次確認：`);
+        if (!reason || !reason.trim()) { showToast('已取消變更', 'info'); return false; }
+        return ppaPatchSession(id, Object.assign({}, body, { confirm_affected_orders: true, change_reason: reason.trim() }), sForConfirm);
+      }
+      showToast(json.message || '更新失敗', 'error');
+      return false;
+    } catch (e) {
+      showToast('網路錯誤：' + e.message, 'error');
+      return false;
+    }
+  }
+
+  window.ppaDeleteSession = async function ppaDeleteSession(id) {
+    const s = PPA.sessions.find((x) => x.id === id);
+    if (!s) return;
+    if (!confirm(`確定要刪除場次「${s.name}」嗎？`)) return;
+    try {
+      const res = await apiFetch(`/api/popup-pickup/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      const json = await res.json();
+      if (!json.success) { showToast(json.message || '刪除失敗', 'error'); return; }
+      showToast('已刪除', 'success');
+      ppaAfterMutation();
+    } catch (e) { showToast('網路錯誤：' + e.message, 'error'); }
+  };
+
+  // ── 商品清單快取 ─────────────────────────────────────────────────────
+  async function ppaEnsureProductsLoaded() {
+    if (PPA.productsLoaded) return;
+    try {
+      const res = await apiFetch('/api/products/line-products/list');
+      const json = await res.json();
+      if (json.success) { PPA.products = json.data || []; PPA.productsLoaded = true; }
+    } catch (e) { /* 商品清單載入失敗時，picker 會顯示空清單並可重試 */ }
+  }
+
+  window.ppaOnProductScopeChange = function ppaOnProductScopeChange() {
+    const scope = document.querySelector('input[name="ppa-session-scope"]:checked');
+    PPA.editingSessionScope = scope ? scope.value : 'all_takeout';
+    document.getElementById('ppa-session-product-picker').style.display = (PPA.editingSessionScope === 'selected') ? '' : 'none';
+    const info = document.getElementById('ppa-session-all-takeout-info');
+    if (PPA.editingSessionScope === 'all_takeout') {
+      const count = PPA.products.filter((p) => p.line_eligibility && p.line_eligibility.is_line_takeout_orderable).length;
+      info.textContent = `所有符合 LINE 外帶資格商品，目前共 ${count} 項可公開商品`;
+      info.style.display = '';
+    } else {
+      info.style.display = 'none';
+      ppaRenderProductPicker();
+    }
+  };
+
+  window.ppaRenderProductPicker = function ppaRenderProductPicker() {
+    const list = document.getElementById('ppa-product-picker-list');
+    if (!list) return;
+    const q = (document.getElementById('ppa-product-search').value || '').trim().toLowerCase();
+    list.innerHTML = '';
+    const filtered = PPA.products.filter((p) => {
+      const label = ((p.line_eligibility && p.line_eligibility.name) || p.name || '').toLowerCase();
+      return !q || label.includes(q);
+    });
+    const knownIds = new Set(PPA.products.map((p) => String(p.id)));
+    const historicalIds = Object.keys(PPA.selectedProducts).filter((pid) => !knownIds.has(String(pid)));
+    if (filtered.length === 0 && historicalIds.length === 0) {
+      const div = document.createElement('div');
+      div.style.cssText = 'text-align:center;padding:16px;color:var(--text-muted,#64748b)';
+      div.textContent = '沒有符合的商品';
+      list.appendChild(div);
+      return;
+    }
+    filtered.forEach((p) => {
+      const row = document.createElement('label');
+      row.style.cssText = 'display:flex;align-items:center;gap:8px;padding:6px 4px;border-bottom:1px solid var(--border,#334155)';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = !!PPA.selectedProducts[p.id];
+      const disabledOrIneligible = !(p.line_eligibility && p.line_eligibility.is_line_takeout_orderable);
+      // 已經被歷史場次選取過的商品（即使現在不合格），仍要讓使用者看到、
+      // 但不能「正常勾選」新增——除非它本來就已經在這次的選取清單裡
+      // （代表是舊資料，見六：不得靜默清空既有歷史選取，只是不能再新選）。
+      cb.disabled = disabledOrIneligible && !PPA.selectedProducts[p.id];
+      cb.addEventListener('change', () => {
+        if (cb.checked) {
+          // 不合格商品一旦已不在這次的選取清單裡，就不能再被同一個 checkbox 加回來
+          // （不只靠 disabled：即使以程式設定 checked 再觸發 change 也一樣拒絕）。
+          if (disabledOrIneligible && !PPA.selectedProducts[p.id]) { cb.checked = false; cb.disabled = true; return; }
+          PPA.selectedProducts[p.id] = PPA.selectedProducts[p.id] || { enabled: 1, quota_qty: 0 };
+        } else {
+          delete PPA.selectedProducts[p.id];
+          if (disabledOrIneligible) cb.disabled = true; // 取消後立即鎖住：不合格商品只能移除，不能再勾回
+        }
+      });
+      row.appendChild(cb);
+      const nameSpan = document.createElement('span');
+      const displayName = (p.line_eligibility && p.line_eligibility.name) || p.name;
+      const displayPrice = p.line_eligibility ? p.line_eligibility.price : null;
+      nameSpan.textContent = displayName + (displayPrice != null ? `（$${displayPrice}）` : '');
+      nameSpan.style.flex = '1';
+      row.appendChild(nameSpan);
+      if (disabledOrIneligible) {
+        const warn = document.createElement('span');
+        warn.textContent = '已停用／不符資格';
+        warn.style.cssText = 'font-size:11px;color:#ffd76a';
+        row.appendChild(warn);
+      }
+      const qty = document.createElement('input');
+      qty.type = 'number'; qty.min = '0'; qty.step = '1'; qty.placeholder = '無限量';
+      qty.style.cssText = 'width:70px;padding:4px;border:1px solid var(--border,#334155);border-radius:4px;background:var(--bg-base,#0f172a);color:var(--text-primary,#f1f5f9)';
+      qty.value = (PPA.selectedProducts[p.id] && PPA.selectedProducts[p.id].quota_qty) || '';
+      qty.addEventListener('input', () => {
+        if (!PPA.selectedProducts[p.id]) return;
+        const v = parseInt(qty.value, 10);
+        PPA.selectedProducts[p.id].quota_qty = Number.isFinite(v) && v >= 0 ? v : 0;
+      });
+      row.appendChild(qty);
+      list.appendChild(row);
+    });
+
+    // 歷史已選、但現在不在 PPA.products 清單裡的商品（多半是 enabled=0
+    // 被停用）——不能讓它悄悄消失、也不能因此讓它變成可以重新勾選；只能
+    // 被移除。名稱只用已經 store-scoped 驗證過的安全來源，抓不到就明講
+    // 「#ID」而不是編一個名字出來。
+    historicalIds.forEach((pid) => {
+      const info = PPA.historicalProductInfo && PPA.historicalProductInfo[pid];
+      const row = document.createElement('label');
+      row.style.cssText = 'display:flex;align-items:center;gap:8px;padding:6px 4px;border-bottom:1px solid var(--border,#334155);background:rgba(220,38,38,0.06)';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = true;
+      cb.disabled = true; // 只能移除，不能重新勾選——用下面的「移除」按鈕
+      row.appendChild(cb);
+      const nameSpan = document.createElement('span');
+      nameSpan.textContent = (info && info.name) ? info.name : `已停用商品 #${pid}`;
+      nameSpan.style.flex = '1';
+      row.appendChild(nameSpan);
+      const warn = document.createElement('span');
+      warn.textContent = '歷史選取・已停用';
+      warn.style.cssText = 'font-size:11px;color:#ff9a9a';
+      row.appendChild(warn);
+      const removeBtn = document.createElement('button');
+      removeBtn.type = 'button';
+      removeBtn.textContent = '移除';
+      removeBtn.style.cssText = 'font-size:12px;padding:3px 8px';
+      removeBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        delete PPA.selectedProducts[pid];
+        ppaRenderProductPicker();
+      });
+      row.appendChild(removeBtn);
+      list.appendChild(row);
+    });
+  };
+
+  // 修正真實產品缺陷（H1.4.12 Phase 3C Chromium 驗收發現）：新增場次／批次
+  // 場次表單的活動、地點下拉選單只是把記憶體中的 PPA.campaigns/PPA.locations
+  // 過濾進 <select>，如果使用者這次進來後從沒開過「活動」或「取貨地點」
+  // tab，這兩個陣列就是空的，下拉選單會悄悄變成完全沒有選項、使用者卡住
+  // 卻看不出原因。改成：開表單前先確保這兩份清單真的載入過一次。
+  async function ppaEnsureCoreListsLoaded() {
+    const tasks = [];
+    if (PPA.campaigns.length === 0) tasks.push(ppaLoadCampaigns());
+    if (PPA.locations.length === 0) tasks.push(ppaLoadLocations());
+    if (tasks.length) await Promise.all(tasks);
+  }
+
+  window.ppaOpenSessionForm = async function ppaOpenSessionForm(id) {
+    // H1.4.12 Phase 3C 稽核：每次開表單遞增一個獨立 epoch，讓「開 modal A
+    // 觸發的歷史商品 lookup」在使用者關掉 A、開了 modal B 之後才回來時，
+    // 能偵測到自己已經過期，不寫進 B 的畫面（跟 ppaInit 的 PPA.epoch 是
+    // 同一種手法，但這裡開/關 session modal 比整頁進出更頻繁，用獨立計數器
+    // 避免互相干擾）。
+    const myFormEpoch = ++PPA.sessionFormEpoch;
+    await ppaEnsureCoreListsLoaded();
+    await ppaEnsureProductsLoaded();
+    if (myFormEpoch !== PPA.sessionFormEpoch) return; // 這兩個 await 期間使用者可能已經開了另一個表單
+    // R54.3：編輯時以 DB 最新的場次資料（GET /sessions/:id）為準，依實際保存的活動 ID 選取；
+    // 讀取失敗才退回列表快取（revision 檢查仍會擋下過期資料）。
+    let s = id ? PPA.sessions.find((x) => x.id === id) : null;
+    if (id) {
+      try {
+        const fc = ppaController('sessionFormFetch');
+        const fr = await apiFetch(`/api/popup-pickup/sessions/${encodeURIComponent(id)}`, { signal: fc.signal });
+        const fj = await fr.json();
+        if (myFormEpoch !== PPA.sessionFormEpoch) return;
+        if (fr.ok && fj && fj.success && fj.data && fj.data.id === id) s = fj.data;
+      } catch (e) {
+        if (myFormEpoch !== PPA.sessionFormEpoch) return;
+      }
+    }
+    PPA.editingSessionCampaignId = s ? s.campaign_id : null;
+    ppaEnsureCampaignFilterOptions();
+    ppaEnsureLocationSelectOptions();
+    document.getElementById('ppa-session-id').value = s ? s.id : '';
+    document.getElementById('ppa-session-revision').value = s ? s.revision : '';
+    document.getElementById('ppa-session-conflict-banner').style.display = 'none';
+    const campSel = document.getElementById('ppa-session-campaign');
+    if (s) ppaEnsureSessionCampaignOption(campSel, s.campaign_id);
+    campSel.value = s ? s.campaign_id : (campSel.options[0] || {}).value || '';
+    document.getElementById('ppa-session-name').value = s ? s.name : '';
+    document.getElementById('ppa-session-location').value = s ? s.location_id : '';
+    PPA.editingSessionOriginalLocationId = s ? s.location_id : null;
+    if (s && s.location_id) {
+      const locSelect = document.getElementById('ppa-session-location');
+      const hasOption = Array.from(locSelect.options).some((o) => o.value === String(s.location_id));
+      if (!hasOption) {
+        // 地點已被停用，不在可選清單中；用場次自己儲存的 snapshot 補一個選項，
+        // 避免編輯歷史場次時欄位變空白（六.9 要求）。
+        const opt = document.createElement('option');
+        opt.value = s.location_id;
+        opt.textContent = (s.place_name || '（已停用地點）') + '（已停用，僅顯示原資料）';
+        locSelect.insertBefore(opt, locSelect.firstChild);
+      }
+      locSelect.value = s.location_id;
+    }
+    document.getElementById('ppa-session-date').value = s ? s.pickup_date : '';
+    document.getElementById('ppa-session-start').value = s ? s.pickup_start_time : '';
+    document.getElementById('ppa-session-end').value = s ? s.pickup_end_time : '';
+    document.getElementById('ppa-session-order-open').value = s ? ppaIsoToLocalInput(s.order_open_at) : '';
+    document.getElementById('ppa-session-order-cutoff').value = s ? ppaIsoToLocalInput(s.order_cutoff_at) : '';
+    document.getElementById('ppa-session-max-orders').value = (s && s.max_orders) ? s.max_orders : '';
+    document.getElementById('ppa-session-status').value = s ? s.status : 'draft';
+    document.getElementById('ppa-session-change-reason').value = '';
+    document.getElementById('ppa-session-modal-title').textContent = s ? '🗓️ 編輯場次' : '🗓️ 新增場次';
+
+    PPA.selectedProducts = {};
+    const scope = s ? s.product_scope : 'all_takeout';
+    document.querySelectorAll('input[name="ppa-session-scope"]').forEach((r) => { r.checked = (r.value === scope); });
+    if (s && s.product_scope === 'selected') {
+      (s.products || []).forEach((p) => { PPA.selectedProducts[p.product_id] = { enabled: p.enabled ? 1 : 0, quota_qty: p.quota_qty || 0 }; });
+      // 歷史已選商品若後來被停用（enabled=0），不會出現在 /line-products/list
+      // （該端點只回 enabled=1），畫面上會直接看不到這一列、管理者也就沒辦法
+      // 取消選取它。用既有、已經是 store-scoped 的 GET /api/products/:id
+      // （沒有 enabled 篩選）補抓名稱，讓它至少能被看到、能被移除
+      // （H1.4.12 Phase 3C 六：不可讓它悄悄消失，也不能因此開放它被重新選取）。
+      const knownIds = new Set(PPA.products.map((p) => String(p.id)));
+      const missingIds = Object.keys(PPA.selectedProducts).filter((pid) => !knownIds.has(String(pid)) && !PPA.historicalProductInfo[pid]);
+      const lookupController = ppaController('historicalProductLookup'); // 沿用既有 ppaController()：開新的一批查詢前先 abort 前一批
+      await Promise.all(missingIds.map(async (pid) => {
+        try {
+          const r = await apiFetch(`/api/products/${encodeURIComponent(pid)}`, { signal: lookupController.signal });
+          const j = await r.json();
+          if (myFormEpoch !== PPA.sessionFormEpoch) return; // 這個表單已經關掉／換了另一個，不寫入共用 cache 造成的畫面
+          // 只有真正拿到 store-scoped 商品資料才寫入快取；HTTP 失敗或非商品資料的回應不能留下
+          // name／enabled 皆為 null 的 truthy 佔位（missingIds 會把它當成「已知」而永遠不再查詢）。
+          if (r.ok && j && j.success && j.data) PPA.historicalProductInfo[pid] = { name: j.data.name, enabled: !!j.data.enabled };
+          else delete PPA.historicalProductInfo[pid];
+        } catch (e) {
+          if (e.name === 'AbortError') return;
+          if (myFormEpoch !== PPA.sessionFormEpoch) return;
+          delete PPA.historicalProductInfo[pid]; // 查詢失敗不快取：畫面維持誠實的「已停用商品 #ID」，下次開表單會重新查詢
+        }
+      }));
+      if (myFormEpoch !== PPA.sessionFormEpoch) return; // 使用者在查詢期間已經關掉這個表單
+    }
+    ppaOnProductScopeChange();
+    showModal18('ppa-modal-session');
+  };
+  window.ppaCloseSessionForm = function ppaCloseSessionForm() { PPA.sessionFormEpoch++; PPA.editingSessionCampaignId = null; hideModal18('ppa-modal-session'); };
+
+  // datetime-local <-> 後端 +08:00 ISO 字串的轉換，避免瀏覽器本地時區被誤當台北時間
+  function ppaIsoToLocalInput(iso) {
+    if (!iso) return '';
+    // 期望格式 YYYY-MM-DDTHH:MM:SS+08:00，直接取前 16 碼即為 Asia/Taipei 的掛鐘時間，不經過 Date 物件轉換
+    return String(iso).slice(0, 16);
+  }
+  function ppaLocalInputToIso(v) {
+    if (!v) return null;
+    return v.length === 16 ? v + ':00+08:00' : v + '+08:00';
+  }
+
+  let ppaSessionSaving = false;
+  // 與後端 utils/popupPickup.js 的 TIME_RE /^([01]\d|2[0-3]):[0-5]\d$/ 及
+  // 「pickup_end_time 必須晚於 pickup_start_time（第一版不支援跨日取餐）」
+  // 完全一致的前端檢查，單筆場次與 batch 共用這一份，不各自維護第二份
+  // 時間邏輯（H1.4.12 Phase 3C 稽核要求：先讀後端契約才寫前端檢查）。
+  const PPA_TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+  function ppaValidatePickupTimes(start, end) {
+    if (!start) return 'pickup_start_time 必填';
+    if (!end) return 'pickup_end_time 必填';
+    if (!PPA_TIME_RE.test(start)) return `pickup_start_time 格式錯誤，需為 HH:mm（收到：${start}）`;
+    if (!PPA_TIME_RE.test(end)) return `pickup_end_time 格式錯誤，需為 HH:mm（收到：${end}）`;
+    if (end <= start) return 'pickup_end_time 必須晚於 pickup_start_time（不支援跨日取餐）';
+    return null; // 通過
+  }
+
+  window.ppaSaveSession = async function ppaSaveSession() {
+    if (ppaSessionSaving) return;
+    const id = document.getElementById('ppa-session-id').value;
+    const name = document.getElementById('ppa-session-name').value.trim();
+    const campaignId = document.getElementById('ppa-session-campaign').value;
+    const locationId = document.getElementById('ppa-session-location').value;
+    const date = document.getElementById('ppa-session-date').value;
+    const start = document.getElementById('ppa-session-start').value;
+    const end = document.getElementById('ppa-session-end').value;
+    const openLocal = document.getElementById('ppa-session-order-open').value;
+    const cutoffLocal = document.getElementById('ppa-session-order-cutoff').value;
+    const maxOrdersRaw = document.getElementById('ppa-session-max-orders').value;
+    const status = document.getElementById('ppa-session-status').value;
+    const scope = PPA.editingSessionScope;
+
+    if (!name || !campaignId || !locationId || !date || !start || !end || !openLocal || !cutoffLocal) {
+      showToast('請完整填寫必填欄位', 'error'); return;
+    }
+    const timeErr = ppaValidatePickupTimes(start, end);
+    if (timeErr) { showToast(timeErr, 'error'); return; }
+    if (scope === 'selected' && Object.keys(PPA.selectedProducts).length === 0) {
+      showToast('指定商品時至少需選擇一項商品', 'error'); return;
+    }
+
+    const body = {
+      campaign_id: campaignId,
+      name,
+      pickup_date: date,
+      pickup_start_time: start,
+      pickup_end_time: end,
+      order_open_at: ppaLocalInputToIso(openLocal),
+      order_cutoff_at: ppaLocalInputToIso(cutoffLocal),
+      max_orders: maxOrdersRaw === '' ? 0 : parseInt(maxOrdersRaw, 10),
+      status,
+      product_scope: scope,
+    };
+    // 只有「真的要新建」或「編輯時使用者真的改了地點」才帶 location_id；
+    // 沒改就整個省略這個欄位，而不是送「跟原本一樣的值」——這樣不管後端
+    // 用 !== 比對還是用「有沒有這個 key」判斷，行為都清楚、可稽核
+    // （H1.4.12 Phase 3C inactive-location snapshot 稽核要求）。
+    if (!id || locationId !== PPA.editingSessionOriginalLocationId) {
+      body.location_id = locationId;
+    }
+    if (scope === 'selected') {
+      body.products = Object.keys(PPA.selectedProducts).map((pid) => ({
+        product_id: Number(pid), enabled: 1, quota_qty: PPA.selectedProducts[pid].quota_qty || 0,
+      }));
+    }
+
+    const btn = document.getElementById('ppa-session-save-btn');
+    ppaSessionSaving = true; btn.disabled = true; btn.textContent = '儲存中…';
+    try {
+      if (id) {
+        body.expected_revision = Number(document.getElementById('ppa-session-revision').value);
+        const reason = document.getElementById('ppa-session-change-reason').value.trim();
+        if (reason) body.change_reason = reason;
+        const ok = await ppaPatchSession(id, body);
+        if (ok) ppaCloseSessionForm();
+      } else {
+        const res = await apiFetch('/api/popup-pickup/sessions', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+        });
+        const json = await res.json();
+        if (!json.success) { showToast(json.message || '儲存失敗', 'error'); return; }
+        showToast('已建立場次', 'success');
+        ppaCloseSessionForm();
+        await ppaAfterMutation();
+      }
+    } catch (e) {
+      showToast('網路錯誤：' + e.message, 'error');
+    } finally {
+      ppaSessionSaving = false; btn.disabled = false; btn.textContent = '儲存';
+    }
+  };
+
+  // ── 批次建立場次 ─────────────────────────────────────────────────────
+  window.ppaOpenBatchSessionForm = async function ppaOpenBatchSessionForm() {
+    await ppaEnsureCoreListsLoaded();
+    ppaEnsureCampaignFilterOptions();
+    ppaEnsureLocationSelectOptions();
+    ['ppa-batch-dates', 'ppa-batch-name', 'ppa-batch-start', 'ppa-batch-end', 'ppa-batch-order-open', 'ppa-batch-order-cutoff', 'ppa-batch-max-orders'].forEach((id) => {
+      const el = document.getElementById(id); if (el) el.value = '';
+    });
+    showModal18('ppa-modal-batch');
+  };
+  window.ppaCloseBatchSessionForm = function ppaCloseBatchSessionForm() { hideModal18('ppa-modal-batch'); };
+
+  let ppaBatchSaving = false;
+  window.ppaSaveBatchSessions = async function ppaSaveBatchSessions() {
+    if (ppaBatchSaving) return;
+    const campaignId = document.getElementById('ppa-batch-campaign').value;
+    const locationId = document.getElementById('ppa-batch-location').value;
+    const name = document.getElementById('ppa-batch-name').value.trim();
+    const start = document.getElementById('ppa-batch-start').value;
+    const end = document.getElementById('ppa-batch-end').value;
+    const openTime = document.getElementById('ppa-batch-order-open').value;
+    const cutoffTime = document.getElementById('ppa-batch-order-cutoff').value;
+    const maxOrdersRaw = document.getElementById('ppa-batch-max-orders').value;
+    const datesRaw = document.getElementById('ppa-batch-dates').value;
+    const dates = datesRaw.split('\n').map((s) => s.trim()).filter(Boolean);
+
+    if (!campaignId || !locationId || !name || !start || !end || !openTime || !cutoffTime || dates.length === 0) {
+      showToast('請完整填寫必填欄位並至少輸入一個日期', 'error'); return;
+    }
+    const batchTimeErr = ppaValidatePickupTimes(start, end);
+    if (batchTimeErr) { showToast(batchTimeErr, 'error'); return; }
+    if (dates.length > 100) { showToast('一次最多批次建立 100 筆場次', 'error'); return; }
+    const dateRe = /^\d{4}-\d{2}-\d{2}$/;
+    // H1.4.12 Phase 3C Chromium 稽核發現：Date.parse() 對不存在的日期（例如
+    // 2/30、非閏年 2/29）不會回傳 NaN，而是靜默捲動成下一個合法日期
+    // （2026-02-30 → 2026-03-02），導致這裡原本的 isNaN(Date.parse(d))
+    // 完全擋不下不存在的日期。改成嚴格核對年/月/日是否原樣往返一致。
+    function ppaIsRealCalendarDate(dStr) {
+      const m = dateRe.exec(dStr);
+      if (!m) return false;
+      const y = Number(dStr.slice(0, 4)), mo = Number(dStr.slice(5, 7)), da = Number(dStr.slice(8, 10));
+      const d = new Date(Date.UTC(y, mo - 1, da));
+      return d.getUTCFullYear() === y && d.getUTCMonth() === mo - 1 && d.getUTCDate() === da;
+    }
+    const bad = dates.find((d) => !ppaIsRealCalendarDate(d));
+    if (bad) { showToast(`日期格式錯誤或不是有效日期：${bad}`, 'error'); return; }
+
+    const sessions = dates.map((d) => ({
+      name,
+      location_id: locationId,
+      pickup_date: d,
+      pickup_start_time: start,
+      pickup_end_time: end,
+      order_open_at: `${d}T${openTime}:00+08:00`,
+      order_cutoff_at: `${d}T${cutoffTime}:00+08:00`,
+      max_orders: maxOrdersRaw === '' ? 0 : parseInt(maxOrdersRaw, 10),
+      status: 'draft',
+      product_scope: 'all_takeout',
+    }));
+
+    const btn = document.getElementById('ppa-batch-save-btn');
+    ppaBatchSaving = true; btn.disabled = true; btn.textContent = '建立中…';
+    try {
+      const res = await apiFetch('/api/popup-pickup/sessions/batch', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ campaign_id: campaignId, sessions }),
+      });
+      const json = await res.json();
+      if (!json.success) { showToast(json.message || '批次建立失敗', 'error'); return; }
+      showToast(`已建立 ${(json.data || []).length} 筆場次`, 'success');
+      ppaCloseBatchSessionForm();
+      await ppaAfterMutation();
+    } catch (e) {
+      showToast('網路錯誤：' + e.message, 'error');
+    } finally {
+      ppaBatchSaving = false; btn.disabled = false; btn.textContent = '批次建立';
+    }
+  };
+
+  // ═══════════════════════════════════════════════════════════════════
+  // 公開連結／測試
+  // ═══════════════════════════════════════════════════════════════════
+  window.ppaLoadLinksTab = async function ppaLoadLinksTab() {
+    const myGen = ++PPA.gen.links;
+    const box = document.getElementById('ppa-links-list');
+    // R53：每次進入都重新取得最新活動與場次（不沿用舊快取）；已有內容時靜默更新、不清空畫面。
+    const hasContent = !!(box && box.childElementCount && PPA.gen.linksRendered);
+    if (box && !hasContent) box.innerHTML = '<div style="text-align:center;padding:40px;color:var(--text-muted,#64748b)">載入中…</div>';
+    try {
+      await ppaLoadCampaigns({ silent: true });
+      if (myGen !== PPA.gen.links) return;
+      PPA.gen.linksRendered = true;
+      ppaRenderLinksTab();
+    } catch (e) {
+      if (box) box.textContent = '載入失敗：' + e.message;
+    }
+  };
+
+  function ppaShareBlockedReason(status, kind) {
+    if (status === 'draft') return (kind === 'campaign' ? '活動' : '場次') + '尚未發布（草稿）';
+    if (status === 'paused') return (kind === 'campaign' ? '活動' : '場次') + '已暫停';
+    if (status === 'cancelled') return '場次已取消';
+    if (status === 'archived') return (kind === 'campaign' ? '活動' : '場次') + '已封存';
+    return null;
+  }
+
+  function ppaRenderLinksTab() {
+    const box = document.getElementById('ppa-links-list');
+    if (!box) return;
+    box.innerHTML = '';
+    if (!PPA.enabled) {
+      const warn = document.createElement('div');
+      warn.style.cssText = 'padding:16px;color:#ffd76a';
+      warn.textContent = '快閃取餐總開關目前已關閉，所有公開連結暫時無法使用（資料仍保留）。';
+      box.appendChild(warn);
+    }
+    // 店家入口：/popup-order?store_id=... 已由 public/line-order.html 與
+    // /api/line-orders/popup-entry 正式支援（非前端自行拼出的未核准連結）。
+    const sid = (window.currentStore && window.currentStore.store_id) || (JSON.parse(localStorage.getItem('pos_store_info') || '{}').store_id) || '';
+    if (sid) {
+      const storeCard = document.createElement('div');
+      storeCard.style.cssText = 'border:1px solid var(--border,#334155);border-radius:8px;padding:12px 16px;margin-bottom:14px';
+      const t = document.createElement('div');
+      t.style.cssText = 'font-weight:600;margin-bottom:6px';
+      t.textContent = '店家入口（顯示本店所有已發布活動）';
+      storeCard.appendChild(t);
+      const storeUrl = `${location.origin}/popup-order?store_id=${encodeURIComponent(sid)}`;
+      storeCard.appendChild(ppaLinkRow('店家入口網址', storeUrl));
+      box.appendChild(storeCard);
+    }
+    if (PPA.joinSessions.length === 0) {
+      const empty = document.createElement('div');
+      empty.style.cssText = 'text-align:center;padding:40px;color:var(--text-muted,#64748b)';
+      empty.textContent = '尚無任何場次';
+      box.appendChild(empty);
+      return;
+    }
+    PPA.joinSessions.forEach((s) => {
+      const campaign = PPA.campaigns.find((c) => c.id === s.campaign_id);
+      const card = document.createElement('div');
+      card.style.cssText = 'border:1px solid var(--border,#334155);border-radius:8px;padding:12px 16px;margin-bottom:10px';
+
+      const title = document.createElement('div');
+      title.style.cssText = 'font-weight:600;margin-bottom:6px';
+      title.textContent = `${s.name}（${ppaCampaignName(s.campaign_id)}）`;
+      card.appendChild(title);
+
+      const blockedReason = ppaShareBlockedReason(s.status, 'session') || (campaign && ppaShareBlockedReason(campaign.status, 'campaign'));
+      if (blockedReason) {
+        const reason = document.createElement('div');
+        reason.style.cssText = 'color:#ffd76a;font-size:13px;margin-bottom:6px';
+        reason.textContent = '不可分享：' + blockedReason;
+        card.appendChild(reason);
+      } else {
+        const sessionUrl = `${location.origin}/popup-order?session=${encodeURIComponent(s.public_code)}`;
+        card.appendChild(ppaLinkRow('場次直達網址', sessionUrl));
+        if (campaign) {
+          const campaignUrl = `${location.origin}/popup-order?campaign=${encodeURIComponent(campaign.public_code)}`;
+          card.appendChild(ppaLinkRow('活動入口網址', campaignUrl));
+        }
+        const testWarn = document.createElement('div');
+        testWarn.style.cssText = 'font-size:12px;color:#ffd76a;margin-top:6px';
+        testWarn.textContent = '測試下單會建立真實測試訂單並占用名額，完成後請取消或作廢。';
+        card.appendChild(testWarn);
+      }
+      box.appendChild(card);
+    });
+  }
+
+  function ppaLinkRow(label, url) {
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px';
+    const lbl = document.createElement('span');
+    lbl.style.cssText = 'font-size:12px;color:var(--text-secondary,#94a3b8);min-width:88px';
+    lbl.textContent = label;
+    row.appendChild(lbl);
+    const urlSpan = document.createElement('span');
+    urlSpan.style.cssText = 'font-size:12px;color:var(--text-muted,#64748b);word-break:break-all;flex:1';
+    urlSpan.textContent = url;
+    row.appendChild(urlSpan);
+    row.appendChild(ppaBtn('複製', () => ppaCopyText(url)));
+    row.appendChild(ppaBtn('開啟', () => window.open(url, '_blank', 'noopener,noreferrer')));
+    row.appendChild(ppaBtn('QR Code', () => ppaShowQr(url)));
+    row.appendChild(ppaBtn('以顧客身分測試', () => window.open(url, '_blank', 'noopener,noreferrer'), { cls: 'btn-primary' }));
+    return row;
+  }
+
+  window.ppaShowQr = function ppaShowQr(url) {
+    document.getElementById('ppa-qr-url').textContent = url;
+    const container = document.getElementById('ppa-qr-container');
+    container.innerHTML = '';
+    showModal18('ppa-modal-qr');
+    // 沿用既有本地 vendor QRCode 產生器（同源、可信），不使用第三方未驗證來源
+    if (typeof QRCode !== 'undefined') {
+      new QRCode(container, { text: url, width: 200, height: 200, correctLevel: QRCode.CorrectLevel.M });
+    } else {
+      const s = document.createElement('script');
+      s.src = '/js/qrcode.min.js';
+      s.onload = () => { if (typeof QRCode !== 'undefined') new QRCode(container, { text: url, width: 200, height: 200, correctLevel: QRCode.CorrectLevel.M }); };
+      s.onerror = () => { container.textContent = 'QR Code 產生失敗，請使用複製網址功能'; };
+      document.head.appendChild(s);
+    }
+  };
+  window.ppaCloseQrModal = function ppaCloseQrModal() { hideModal18('ppa-modal-qr'); };
+
+  // ═══════════════════════════════════════════════════════════════════
+  // R53：📦 商品販售管理（以場次為單位；資料只存在快閃 popup_session_product_sales）
+  // ═══════════════════════════════════════════════════════════════════
+  PPA.sales = { sessionId: '', session: null, items: [], selected: new Set(), loadGen: 0, saving: false, batchInFlight: false, sessions: [] };
+  const PPA_SALES_STATUS = { on_sale: '販售中', disabled: '此場次停售', manual_sold_out: '手動售完', sold_out: '已售完', product_unavailable: '商品已下架／不開放外帶' };
+
+  function ppaSalesSetMsg(text, tone) {
+    const el = document.getElementById('ppa-sales-msg');
+    if (!el) return;
+    el.textContent = text || '';
+    el.style.color = tone === 'error' ? '#ff9a9a' : (tone === 'ok' ? '#86efac' : 'var(--text-secondary,#94a3b8)');
+  }
+  async function ppaSalesLoadSessionList() {
+    // R54.3：較晚回來的舊回應不得覆蓋較新的場次清單（活動歸屬變更後的販售選單來源）。
+    const myGen = PPA.sales.listGen = (PPA.sales.listGen || 0) + 1;
+    try {
+      const res = await apiFetch('/api/popup-pickup/sessions?limit=100');
+      const json = await res.json();
+      if (myGen !== PPA.sales.listGen) return;
+      if (json.success) PPA.sales.sessions = json.data || [];
+    } catch (e) { if (myGen !== PPA.sales.listGen) return; /* 保留舊清單並顯示提示 */ ppaSalesSetMsg('場次清單載入失敗，請稍後再試', 'error'); }
+  }
+  window.ppaSalesInit = async function ppaSalesInit() {
+    ppaSalesBindBatchUi(); // R54.1：批次操作分區與雙向控制（只綁定一次）
+    const myEpoch = PPA.epoch;
+    await Promise.all([ppaLoadCampaigns({ silent: true }), ppaSalesLoadSessionList()]);
+    if (myEpoch !== PPA.epoch) return;
+    ppaSalesRefreshSelectors();
+  };
+  async function ppaSalesRefreshSelectorsAsync() { await ppaSalesLoadSessionList(); ppaSalesRefreshSelectors(); }
+  function ppaSalesRefreshSelectors() {
+    const csel = document.getElementById('ppa-sales-campaign');
+    const ssel = document.getElementById('ppa-sales-session');
+    if (!csel || !ssel) return;
+    const curC = csel.value;
+    csel.textContent = '';
+    PPA.campaigns.filter((c) => c.status !== 'archived').forEach((c) => {
+      const o = document.createElement('option'); o.value = c.id; o.textContent = c.name + (c.status === 'draft' ? '（草稿）' : ''); csel.appendChild(o);
+    });
+    if (curC && [...csel.options].some((o) => o.value === curC)) csel.value = curC;
+    ppaSalesFillSessions();
+  }
+  function ppaSalesFillSessions() {
+    const csel = document.getElementById('ppa-sales-campaign');
+    const ssel = document.getElementById('ppa-sales-session');
+    const cur = PPA.sales.sessionId || ssel.value;
+    ssel.textContent = '';
+    const list = PPA.sales.sessions.filter((x) => x.campaign_id === csel.value);
+    if (!list.length) {
+      const o = document.createElement('option'); o.value = ''; o.textContent = '此活動尚無場次'; ssel.appendChild(o);
+    }
+    list.forEach((x) => {
+      const o = document.createElement('option'); o.value = x.id;
+      o.textContent = `${x.pickup_date} ${x.pickup_start_time}～${x.pickup_end_time} ${x.name}`;
+      ssel.appendChild(o);
+    });
+    if (cur && list.some((x) => x.id === cur)) ssel.value = cur;
+    ppaSalesLoad({ silent: PPA.sales.sessionId === ssel.value });
+  }
+  window.ppaSalesOnCampaignChange = function ppaSalesOnCampaignChange() { PPA.sales.sessionId = ''; ppaSalesFillSessions(); };
+
+  window.ppaSalesLoad = async function ppaSalesLoad(opts) {
+    const ssel = document.getElementById('ppa-sales-session');
+    const tbody = document.getElementById('ppa-sales-tbody');
+    const sid = ssel ? ssel.value : '';
+    const myGen = ++PPA.sales.loadGen;
+    if (sid !== PPA.sales.sessionId) PPA.sales.selected = new Set();
+    PPA.sales.sessionId = sid;
+    ppaSalesSwitchReset(); // R54.1：切換活動／場次或重新載入時，雙向控制回中立（不送任何 request）
+    if (!sid) { if (tbody) { tbody.textContent = ''; tbody.appendChild(ppaSalesEmptyRow('請先選擇活動與場次')); } ppaSalesUpdateSelected(); return; }
+    const silent = !!(opts && opts.silent) && PPA.sales.items.length > 0;
+    if (tbody && !silent) { tbody.textContent = ''; tbody.appendChild(ppaSalesEmptyRow('載入中…')); }
+    try {
+      const res = await apiFetch(`/api/popup-pickup/sessions/${encodeURIComponent(sid)}/sales`);
+      const json = await res.json();
+      if (myGen !== PPA.sales.loadGen) return;
+      if (!json.success) throw new Error(json.message || '載入失敗');
+      PPA.sales.session = json.data.session;
+      PPA.sales.items = json.data.items || [];
+      ppaSalesRender();
+    } catch (e) {
+      if (myGen !== PPA.sales.loadGen) return;
+      if (silent) { ppaSalesSetMsg('重新整理失敗：' + e.message, 'error'); return; }
+      if (tbody) { tbody.textContent = ''; tbody.appendChild(ppaSalesEmptyRow('載入失敗：' + e.message)); }
+    }
+  };
+  function ppaSalesEmptyRow(text) {
+    const tr = document.createElement('tr'); const td = document.createElement('td');
+    td.colSpan = 13; td.style.cssText = 'text-align:center;padding:32px;color:var(--text-muted,#64748b)'; td.textContent = text;
+    tr.appendChild(td); return tr;
+  }
+  function ppaSalesUpdateSelected() {
+    const el = document.getElementById('ppa-sales-selected-count');
+    if (el) el.textContent = `已選 ${PPA.sales.selected.size} 項`;
+    const all = document.getElementById('ppa-sales-check-all');
+    if (all) all.checked = PPA.sales.items.length > 0 && PPA.sales.selected.size === PPA.sales.items.length;
+    ppaSalesSwitchReset(); // R54.1：勾選變更後雙向控制回中立（不推論、不預先移動）
+    ppaSalesRefreshBatchUi();
+  }
+  window.ppaSalesToggleAll = function ppaSalesToggleAll(on) {
+    PPA.sales.selected = new Set(on ? PPA.sales.items.map((x) => x.product_id) : []);
+    document.querySelectorAll('#ppa-sales-tbody input.ppa-sales-check').forEach((cb) => { cb.checked = on; });
+    ppaSalesUpdateSelected();
+  };
+  function ppaSalesNumInput(value, label, min) {
+    const inp = document.createElement('input');
+    inp.type = 'number'; inp.min = String(min || 0); inp.step = '1'; inp.inputMode = 'numeric';
+    inp.value = value === null || value === undefined ? '' : String(value);
+    inp.setAttribute('aria-label', label);
+    inp.style.cssText = 'width:76px;padding:4px 6px;border-radius:6px;background:var(--bg-base,#0f172a);color:var(--text-primary,#f1f5f9);border:1px solid var(--border,#334155)';
+    return inp;
+  }
+  function ppaSalesRender() {
+    const tbody = document.getElementById('ppa-sales-tbody');
+    const hint = document.getElementById('ppa-sales-session-hint');
+    if (hint && PPA.sales.session) {
+      const st = PPA.sales.session;
+      hint.textContent = `${PPA_EFFECTIVE_LABEL[st.effective_state] || ''}${st.product_scope === 'selected' ? '｜指定商品場次' : '｜所有外帶商品場次'}`;
+    }
+    // R54：勾選規則——重新載入／儲存／批次之後一律保留勾選，只移除已不在此場次清單中的商品。
+    const listed = new Set(PPA.sales.items.map((x) => x.product_id));
+    PPA.sales.selected = new Set([...PPA.sales.selected].filter((id) => listed.has(id)));
+    if (!tbody) return;
+    const y = window.scrollY;
+    tbody.textContent = '';
+    if (!PPA.sales.items.length) { tbody.appendChild(ppaSalesEmptyRow('此場次目前沒有可販售的商品')); ppaSalesUpdateSelected(); return; }
+    PPA.sales.items.forEach((it) => {
+      const tr = document.createElement('tr');
+      tr.setAttribute('data-product-id', String(it.product_id));
+      const ckTd = document.createElement('td');
+      const ck = document.createElement('input'); ck.type = 'checkbox'; ck.className = 'ppa-sales-check';
+      ck.setAttribute('aria-label', `選取 ${it.name}`); ck.checked = PPA.sales.selected.has(it.product_id);
+      ck.addEventListener('change', () => { if (ck.checked) PPA.sales.selected.add(it.product_id); else PPA.sales.selected.delete(it.product_id); ppaSalesUpdateSelected(); });
+      ckTd.appendChild(ck); tr.appendChild(ckTd);
+
+      const nameTd = document.createElement('td');
+      const wrap = document.createElement('div'); wrap.style.cssText = 'display:flex;align-items:center;gap:8px;min-width:140px';
+      const thumb = document.createElement('div');
+      thumb.style.cssText = 'width:40px;height:40px;border-radius:6px;flex:0 0 40px;background:#334155 center/cover no-repeat';
+      if (it.image_url && /^\/(?!\/)/.test(it.image_url)) thumb.style.backgroundImage = `url("${it.image_url.replace(/["\\]/g, '')}")`;
+      thumb.setAttribute('aria-hidden', 'true');
+      const nm = document.createElement('span'); nm.textContent = it.name; nm.style.fontWeight = '600';
+      wrap.appendChild(thumb); wrap.appendChild(nm); nameTd.appendChild(wrap); tr.appendChild(nameTd);
+      tr.appendChild(ppaTd(`$${it.price}`));
+
+      const enTd = document.createElement('td');
+      const en = document.createElement('input'); en.type = 'checkbox'; en.checked = !!it.sale_enabled; en.setAttribute('aria-label', `${it.name} 此場次販售`);
+      en.addEventListener('change', () => ppaSalesSave([{ product_id: it.product_id, sale_enabled: en.checked }], en, () => { en.checked = !en.checked; }));
+      enTd.appendChild(en); tr.appendChild(enTd);
+
+      const modeTd = document.createElement('td');
+      const mode = document.createElement('select'); mode.setAttribute('aria-label', `${it.name} 庫存模式`);
+      [['unlimited', '不限量'], ['limited', '限量']].forEach(([v, l]) => { const o = document.createElement('option'); o.value = v; o.textContent = l; mode.appendChild(o); });
+      mode.value = it.stock_mode;
+      modeTd.appendChild(mode); tr.appendChild(modeTd);
+
+      const totTd = document.createElement('td');
+      const tot = ppaSalesNumInput(it.stock_mode === 'limited' ? it.stock_total : '', `${it.name} 總販售數量`, 0);
+      tot.disabled = it.stock_mode !== 'limited';
+      totTd.appendChild(tot); tr.appendChild(totTd);
+      mode.addEventListener('change', () => { tot.disabled = mode.value !== 'limited'; if (mode.value === 'unlimited') ppaSalesSave([{ product_id: it.product_id, stock_mode: 'unlimited' }], mode, () => { mode.value = it.stock_mode; tot.disabled = it.stock_mode !== 'limited'; }); else tot.focus(); });
+
+      tr.appendChild(ppaTd(String(it.reserved)));
+      tr.appendChild(ppaTd(String(it.committed)));
+      tr.appendChild(ppaTd(it.stock_mode === 'limited' ? String(it.remaining) : '不限量'));
+
+      const limTd = document.createElement('td');
+      const lim = ppaSalesNumInput(it.per_order_limit || '', `${it.name} 每筆限購`, 0);
+      lim.placeholder = '不限';
+      limTd.appendChild(lim); tr.appendChild(limTd);
+
+      const stTd = ppaTd(PPA_SALES_STATUS[it.status] || it.status);
+      if (it.status !== 'on_sale') stTd.style.color = '#ffd76a';
+      tr.appendChild(stTd);
+
+      const opTd = document.createElement('td');
+      opTd.appendChild(ppaBtn('儲存', (ev) => {
+        const patch = { product_id: it.product_id, stock_mode: mode.value };
+        if (mode.value === 'limited') {
+          const n = Number(tot.value);
+          if (tot.value === '' || !Number.isSafeInteger(n) || n < 0) { ppaSalesSetMsg(`「${it.name}」總販售數量必須是 0 以上整數`, 'error'); tot.focus(); return; }
+          patch.stock_total = n;
+        }
+        const ln = lim.value === '' ? 0 : Number(lim.value);
+        if (!Number.isSafeInteger(ln) || ln < 0) { ppaSalesSetMsg(`「${it.name}」每筆限購必須是 0 以上整數（0 或空白為不限）`, 'error'); lim.focus(); return; }
+        patch.per_order_limit = ln;
+        ppaSalesSave([patch], ev.currentTarget);
+      }, { cls: 'btn-primary' }));
+      if (it.manual_sold_out) opTd.appendChild(ppaBtn('恢復販售', (ev) => ppaSalesSave([{ product_id: it.product_id, manual_sold_out: false }], ev.currentTarget)));
+      else opTd.appendChild(ppaBtn('手動售完', (ev) => ppaSalesSave([{ product_id: it.product_id, manual_sold_out: true }], ev.currentTarget)));
+      tr.appendChild(opTd);
+      tr.appendChild(ppaTd(it.updated_at ? ppaFmtDT(it.updated_at) : '—'));
+      tbody.appendChild(tr);
+    });
+    ppaSalesUpdateSelected();
+    if (Math.abs(window.scrollY - y) > 1) window.scrollTo(window.scrollX, y);
+  }
+
+  // 寫入一律等 API 成功後才更新畫面；失敗時保留舊資料並顯示原因（含「低於已使用量」）。
+  // R54：單筆儲存改為依序排隊（不再因上一筆仍在進行而無聲丟棄／還原）；每筆在送出前讓已發出的載入失效，
+  // 避免較晚回來的舊 GET 蓋掉寫入結果。批次進行中時不接受單筆變更（還原並明確提示）。
+  PPA.sales.pending = 0;
+  PPA.sales.queue = Promise.resolve();
+  function ppaSalesSave(items, btn, revert) {
+    if (PPA.sales.batchInFlight) {
+      if (typeof revert === 'function') revert();
+      ppaSalesSetMsg('批次操作處理中，這次變更未送出，請稍候再操作', 'error');
+      return Promise.resolve(false);
+    }
+    const sid = PPA.sales.sessionId;
+    if (!sid) return Promise.resolve(false);
+    PPA.sales.pending += 1;
+    PPA.sales.saving = true;
+    if (btn) btn.disabled = true;
+    const run = () => ppaSalesSaveNow(sid, items, btn, revert);
+    const p = PPA.sales.queue.then(run, run);
+    PPA.sales.queue = p.catch(() => {});
+    return p.finally(() => {
+      PPA.sales.pending -= 1;
+      PPA.sales.saving = PPA.sales.pending > 0;
+      if (btn && document.body.contains(btn)) btn.disabled = false;
+    });
+  }
+  async function ppaSalesSaveNow(sid, items, btn, revert) {
+    PPA.sales.loadGen += 1;
+    ppaSalesSetMsg(PPA.sales.pending > 1 ? `儲存中…（尚有 ${PPA.sales.pending - 1} 筆排隊）` : '儲存中…');
+    try {
+      const res = await apiFetch(`/api/popup-pickup/sessions/${encodeURIComponent(sid)}/sales`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ items }),
+      });
+      const json = await res.json();
+      if (!json.success) {
+        const rej = json.rejected && json.rejected[0];
+        const it = rej && PPA.sales.items.find((x) => x.product_id === rej.product_id);
+        ppaSalesSetMsg((it ? `「${it.name}」` : '') + (json.message || '儲存失敗'), 'error');
+        if (typeof revert === 'function') revert();
+        return false;
+      }
+      if (sid !== PPA.sales.sessionId) return true;
+      PPA.sales.loadGen += 1;
+      PPA.sales.session = json.data.session;
+      PPA.sales.items = json.data.items || [];
+      ppaSalesRender();
+      const names = items.map((x) => { const it = PPA.sales.items.find((y) => y.product_id === x.product_id); return it ? `「${it.name}」` : ''; }).filter(Boolean);
+      ppaSalesSetMsg(`已儲存 ${json.data.updated} 項${names.length === 1 ? names[0] : ''}${PPA.sales.pending > 1 ? `（尚有 ${PPA.sales.pending - 1} 筆排隊）` : ''}`, 'ok');
+      return true;
+    } catch (e) {
+      ppaSalesSetMsg('網路錯誤，未儲存：' + e.message, 'error');
+      if (typeof revert === 'function') revert();
+      return false;
+    }
+  }
+
+  // R54：批次操作＝一次 bulk request（POST /sessions/:id/sales/batch）、單一交易、整批成功或整批不變。
+  // 確認視窗列出場次、動作與選取數量；送出後鎖定批次列防連點；完成後顯示真實的選取／變更／未變更數，
+  // 並靜默重新抓取目前場次（不整頁 reload）。失敗時保留畫面與勾選，顯示可操作的錯誤。
+  // R54.2：販售狀態用語改為「販售／停售」；both＝「確認設定」一次套用總販售數量與每筆限購（同一 request、同一交易）。
+  const PPA_SALES_BATCH_ACTIONS = { enable: 'enable', disable: 'disable', total: 'set_total', limit: 'set_limit', both: 'set_total_and_limit' };
+  const PPA_SALES_BATCH_LABEL = { enable: '販售', disable: '停售', set_total: '批次設定總販售數量', set_limit: '批次設定每筆限購', set_total_and_limit: '確認設定' };
+  const ppaSalesLimitText = (n) => (n === 0 ? '不限' : `${n} 份／筆`);
+  function ppaSalesSetBatchBusy(on) {
+    document.querySelectorAll('#ppa-sales-batchbar button').forEach((b) => { b.disabled = !!on; });
+    ppaSalesRefreshBatchUi(); // R54.1：結束後依選取／輸入重新計算 disabled；進行中顯示處理中
+  }
+  function ppaSalesBatchErrorText(json) {
+    const nameOf = (pid) => { const it = PPA.sales.items.find((x) => x.product_id === pid); return it ? `「${it.name}」` : `商品 #${pid}`; };
+    const base = (json && json.message) || '批次操作失敗';
+    if (json && Array.isArray(json.rejected) && json.rejected.length) return `${base}：${json.rejected.slice(0, 5).map((r) => `${nameOf(r.product_id)}（已使用 ${r.used}）`).join('、')}。勾選已保留，請調整後再試。`;
+    if (json && Array.isArray(json.product_ids) && json.product_ids.length) return `${base}：${json.product_ids.slice(0, 5).map(nameOf).join('、')}。勾選已保留，請重新整理場次後再試。`;
+    return `${base}。勾選已保留。`;
+  }
+  window.ppaSalesBatch = async function ppaSalesBatch(kind) {
+    const action = PPA_SALES_BATCH_ACTIONS[kind];
+    if (!action) return;
+    if (PPA.sales.batchInFlight) { ppaSalesSetMsg('批次操作處理中，請稍候', 'error'); return; }
+    const sid = PPA.sales.sessionId;
+    if (!sid || !PPA.sales.session) { ppaSalesSetMsg('請先選擇活動與場次', 'error'); return; }
+    const ids = PPA.sales.items.map((x) => x.product_id).filter((id) => PPA.sales.selected.has(id));
+    if (!ids.length) { ppaSalesSetMsg('請先勾選商品', 'error'); return; }
+    let value;
+    let valueText = '';
+    if (action === 'set_total') {
+      const v = document.getElementById('ppa-sales-batch-total').value; const n = Number(v);
+      if (v === '' || !Number.isSafeInteger(n) || n < 0) { ppaSalesSetMsg('批次數量必須是 0 以上整數', 'error'); return; }
+      value = n; valueText = `為 ${n} 份（限量）`;
+    } else if (action === 'set_limit') {
+      const v = document.getElementById('ppa-sales-batch-limit').value; const n = v === '' ? 0 : Number(v);
+      if (!Number.isSafeInteger(n) || n < 0) { ppaSalesSetMsg('每筆限購必須是 0 以上整數（0 為不限）', 'error'); return; }
+      value = n; valueText = n === 0 ? '為不限' : `為每筆最多 ${n} 份`;
+    } else if (action === 'set_total_and_limit') {
+      // 兩個欄位都先通過前端驗證（規則與個別按鈕完全相同）才開確認視窗；任一失敗都不送出、不更新任何商品。
+      const tv = document.getElementById('ppa-sales-batch-total').value; const tn = Number(tv);
+      const lv = document.getElementById('ppa-sales-batch-limit').value; const ln = lv === '' ? 0 : Number(lv);
+      const errs = [];
+      if (tv === '' || !Number.isSafeInteger(tn) || tn < 0) errs.push('總販售數量必須是 0 以上整數');
+      if (!Number.isSafeInteger(ln) || ln < 0) errs.push('每筆限購必須是 0 以上整數（0 或空白為不限）');
+      if (errs.length) { ppaSalesSetMsg(`${errs.join('；')}。確認設定未送出，沒有任何商品被修改。`, 'error'); return; }
+      value = { stock_total: tn, per_order_limit: ln };
+    }
+    const st = PPA.sales.session;
+    const label = PPA_SALES_BATCH_LABEL[action];
+    const sessText = `${st.name || ''}（${st.pickup_date || ''} ${st.pickup_start_time || ''}～${st.pickup_end_time || ''}）`;
+    const isStatus = action === 'enable' || action === 'disable';
+    let confirmText;
+    if (isStatus) confirmText = `確定要將此場次選取的 ${ids.length} 項商品設為「${label}」嗎？\n\n場次：${sessText}\n動作：${label}\n選取商品：${ids.length} 項`;
+    else if (action === 'set_total_and_limit') confirmText = `確定要同時套用以下設定嗎？\n\n場次：${sessText}\n選取商品：${ids.length} 項\n總販售數量：${value.stock_total} 份\n每筆限購：${ppaSalesLimitText(value.per_order_limit)}`;
+    else confirmText = `場次：${sessText}\n動作：${label}${valueText}\n選取商品：${ids.length} 項\n\n確定要執行嗎？`;
+    if (!confirm(confirmText)) return;
+    if (PPA.sales.batchInFlight) { ppaSalesSetMsg('批次操作處理中，請稍候', 'error'); return; }
+    PPA.sales.batchInFlight = true;
+    ppaSalesSetBatchBusy(true);
+    // 上一筆單筆儲存仍在進行時，等它完成再送出批次（最多 20 秒），不無聲丟棄。
+    if (PPA.sales.saving) {
+      ppaSalesSetMsg('等待上一筆儲存完成…');
+      const t0 = Date.now();
+      while (PPA.sales.saving && Date.now() - t0 < 20000) await new Promise((r) => setTimeout(r, 50));
+    }
+    if (PPA.sales.saving || sid !== PPA.sales.sessionId) {
+      PPA.sales.batchInFlight = false; ppaSalesSetBatchBusy(false);
+      ppaSalesSetMsg('上一筆儲存尚未完成或場次已切換，批次未送出（勾選已保留），請稍後再試', 'error');
+      return;
+    }
+    ppaSalesSetBatchBusy(true);
+    PPA.sales.loadGen += 1; // 讓送出前已發出的載入失效（避免舊資料覆蓋）
+    const doingText = isStatus ? `設為「${label}」` : label;
+    ppaSalesSetMsg(`${doingText}處理中…（${ids.length} 項）`);
+    try {
+      const body = { action, product_ids: ids };
+      if (action === 'set_total_and_limit') { body.stock_total = value.stock_total; body.per_order_limit = value.per_order_limit; }
+      else if (value !== undefined) body.value = value;
+      const res = await apiFetch(`/api/popup-pickup/sessions/${encodeURIComponent(sid)}/sales/batch`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!json || !json.success || !json.data) { ppaSalesSetMsg(ppaSalesBatchErrorText(json), 'error'); return; }
+      const d = json.data;
+      if (sid === PPA.sales.sessionId) {
+        PPA.sales.session = d.session;
+        PPA.sales.items = d.items || [];
+        ppaSalesRender();
+      }
+      const countText = `選取 ${d.selected_count} 項，變更 ${d.changed_count} 項，未變更 ${d.unchanged_count} 項（原本已是此設定）。勾選已保留。`;
+      let okText;
+      if (isStatus) okText = `已設為「${label}」：${countText}`;
+      else if (action === 'set_total_and_limit') okText = `已同時套用（總販售數量：${value.stock_total} 份；每筆限購：${ppaSalesLimitText(value.per_order_limit)}）：${countText}`;
+      else okText = `${label}完成：${countText}`;
+      ppaSalesSetMsg(okText, 'ok');
+      if (sid === PPA.sales.sessionId) {
+        await ppaSalesLoad({ silent: true });
+        ppaSalesSetMsg(okText, 'ok');
+      }
+    } catch (e) {
+      ppaSalesSetMsg('網路錯誤，無法確認批次結果：' + e.message + '。勾選已保留，請重新選擇場次確認。', 'error');
+    } finally {
+      PPA.sales.batchInFlight = false;
+      ppaSalesSetBatchBusy(false);
+    }
+  };
+
+  // ═══════════════════════════════════════════════════════════════════
+  // R54.2：「販售狀態」兩段膠囊（左 ✓ 販售／右 ✕ 停售）＋「確認設定」共同設定
+  // 這個控制是「對勾選商品執行哪一個動作」，不代表商品目前狀態（勾選的商品可能同時有販售中與停售）：
+  // 平常兩邊都未選取；點選後先顯示綠色／紅色，再開確認視窗；確認／取消／成功／失敗／切換場次／
+  // 勾選變更之後都回到未選取。點擊、觸控（tap）、鍵盤都只走同一個 ppaSalesSwitchCommit()，
+  // 再呼叫既有的 ppaSalesBatch('enable'|'disable')（request、確認、鎖、靜默重抓完全沿用）。
+  // commit lock 在確認視窗開啟「之前」就上鎖：快速連點只會產生一次確認與最多一次 request。
+  // ═══════════════════════════════════════════════════════════════════
+  const PPA_SW_HELP_TEXT = '按「✓ 販售」讓勾選商品在此場次販售，按「✕ 停售」讓它們在此場次停售；按下後會先確認';
+  const PPA_SW_LABEL = { enable: '販售', disable: '停售' };
+  const PPA_SW = { state: 'neutral', busy: false, bound: false };
+  function ppaSalesSwitchEls() {
+    const root = document.getElementById('ppa-sales-status-switch');
+    if (!root) return null;
+    return {
+      root,
+      en: document.getElementById('ppa-sales-batch-enable'),
+      dis: document.getElementById('ppa-sales-batch-disable'),
+      help: document.getElementById('ppa-bsw-help'),
+      live: document.getElementById('ppa-bsw-live'),
+    };
+  }
+  function ppaSalesSwitchSet(state, opts) {
+    const e = ppaSalesSwitchEls();
+    if (!e || !e.en || !e.dis) return;
+    PPA_SW.state = state === 'enable' || state === 'disable' ? state : 'neutral';
+    e.root.dataset.state = PPA_SW.state;
+    e.en.setAttribute('aria-checked', PPA_SW.state === 'enable' ? 'true' : 'false');
+    e.dis.setAttribute('aria-checked', PPA_SW.state === 'disable' ? 'true' : 'false');
+    // roving tabindex：整個控制只有一個 tab stop；未選取時跟著目前 focus 的那一側
+    const stopOnDis = PPA_SW.state === 'disable' || (PPA_SW.state === 'neutral' && document.activeElement === e.dis);
+    e.en.tabIndex = stopOnDis ? -1 : 0;
+    e.dis.tabIndex = stopOnDis ? 0 : -1;
+    if (e.live && !(opts && opts.silent)) {
+      e.live.textContent = PPA_SW.state === 'neutral' ? '已取消選取' : `已選擇「${PPA_SW_LABEL[PPA_SW.state]}」，按 Enter 開啟確認，按 Esc 取消`;
+    }
+  }
+  function ppaSalesSwitchReset() {
+    if (PPA_SW.busy) return;
+    ppaSalesSwitchSet('neutral', { silent: true });
+  }
+  function ppaSalesBatchInputState() {
+    const tEl = document.getElementById('ppa-sales-batch-total');
+    const lEl = document.getElementById('ppa-sales-batch-limit');
+    const tv = tEl ? tEl.value : ''; const tn = Number(tv);
+    const lv = lEl ? lEl.value : ''; const ln = lv === '' ? 0 : Number(lv);
+    // 與 ppaSalesBatch() 的驗證規則完全相同（總數量必填 0 以上整數；限購空白＝0＝不限）
+    return { totalOk: tv !== '' && Number.isSafeInteger(tn) && tn >= 0, totalEmpty: tv === '', limitOk: Number.isSafeInteger(ln) && ln >= 0, total: tn, limit: ln };
+  }
+  // 依「是否選了商品／輸入是否有效／批次是否進行中」更新各區按鈕的 disabled 與可讀提示。
+  function ppaSalesRefreshBatchUi() {
+    const bar = document.getElementById('ppa-sales-batchbar');
+    if (!bar) return;
+    const inFlight = !!PPA.sales.batchInFlight;
+    const locked = inFlight || PPA_SW.busy; // 販售狀態等待確認期間，其他批次按鈕也一起鎖住
+    const hasSess = !!(PPA.sales.sessionId && PPA.sales.session);
+    const n = hasSess ? PPA.sales.items.filter((x) => PPA.sales.selected.has(x.product_id)).length : 0;
+    const none = n === 0;
+    const inp = ppaSalesBatchInputState();
+    const setText = (id, t) => { const el = document.getElementById(id); if (el && el.textContent !== t) el.textContent = t; };
+    const e = ppaSalesSwitchEls();
+    if (e && e.en && e.dis) {
+      const off = inFlight || none;
+      e.en.disabled = off; e.dis.disabled = off;
+      e.root.setAttribute('aria-disabled', off ? 'true' : 'false');
+      const processing = inFlight && PPA_SW.busy;
+      e.root.setAttribute('aria-busy', processing ? 'true' : 'false');
+      if (e.help) e.help.textContent = processing ? `設為「${PPA_SW_LABEL[PPA_SW.state] || ''}」處理中…請稍候` : (none ? '請先勾選商品' : PPA_SW_HELP_TEXT);
+    }
+    const tb = document.getElementById('ppa-sales-batch-total-btn');
+    if (tb) tb.disabled = locked || none || !inp.totalOk;
+    const lb = document.getElementById('ppa-sales-batch-limit-btn');
+    if (lb) lb.disabled = locked || none || !inp.limitOk;
+    const cb = document.getElementById('ppa-sales-batch-both-btn');
+    if (cb) cb.disabled = locked || none || !inp.totalOk || !inp.limitOk;
+    const ab = document.getElementById('ppa-sales-apply-open');
+    if (ab) ab.disabled = locked;
+    setText('ppa-bb-hint', none ? '請先勾選要批次設定的商品' : '');
+    setText('ppa-bb-total-hint', none ? '請先勾選商品' : (inp.totalOk ? '' : (inp.totalEmpty ? '請輸入 0 以上整數' : '總販售數量必須是 0 以上整數')));
+    setText('ppa-bb-limit-hint', none ? '請先勾選商品' : (inp.limitOk ? '空白或 0 為不限' : '每筆限購必須是 0 以上整數（0 或空白為不限）'));
+    let comboHint;
+    if (none) comboHint = '請先勾選商品';
+    else if (!inp.totalOk) comboHint = inp.totalEmpty ? '請先填寫總販售數量' : '總販售數量必須是 0 以上整數';
+    else if (!inp.limitOk) comboHint = '每筆限購必須是 0 以上整數（0 或空白為不限）';
+    else comboHint = `將套用：總販售數量 ${inp.total} 份；每筆限購 ${inp.limit === 0 ? '不限' : `${inp.limit} 份／筆`}`;
+    setText('ppa-bb-combo-hint', comboHint);
+  }
+  function ppaSalesSwitchWaitPaint() {
+    // 讓綠色／紅色狀態（0.15 秒變色）完整畫出來，再開啟會阻塞畫面的確認視窗。
+    // 使用者設定減少動態效果時沒有 transition，只等兩個畫面。
+    let reduce = false;
+    try { reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (_) { /* 無 matchMedia */ }
+    return new Promise((resolve) => setTimeout(resolve, reduce ? 34 : 240));
+  }
+  async function ppaSalesSwitchCommit(dir) {
+    if (dir !== 'enable' && dir !== 'disable') return;
+    if (PPA_SW.busy || PPA.sales.batchInFlight) return;
+    const e = ppaSalesSwitchEls();
+    if (!e || !e.en || e.en.disabled || e.dis.disabled) return;
+    PPA_SW.busy = true; // commit lock：確認視窗開啟之前就上鎖
+    const btn = dir === 'enable' ? e.en : e.dis;
+    const hadFocus = e.root.contains(document.activeElement);
+    ppaSalesSwitchSet(dir, { silent: true });
+    ppaSalesRefreshBatchUi();
+    try {
+      await ppaSalesSwitchWaitPaint();
+      await window.ppaSalesBatch(dir);
+    } catch (err) {
+      ppaSalesSetMsg('批次操作失敗：' + ((err && err.message) || err) + '。勾選已保留。', 'error');
+    } finally {
+      PPA_SW.busy = false;
+      ppaSalesRefreshBatchUi();
+      if (hadFocus && !btn.disabled && !e.root.contains(document.activeElement)) {
+        try { btn.focus({ preventScroll: true }); } catch (_) { btn.focus(); }
+      }
+      ppaSalesSwitchSet('neutral', { silent: true }); // 成功／失敗／取消都回到未選取
+    }
+  }
+  function ppaSalesBindBatchUi() {
+    if (PPA_SW.bound) return;
+    const e = ppaSalesSwitchEls();
+    if (!e || !e.en || !e.dis) return;
+    PPA_SW.bound = true;
+    ['ppa-sales-batch-total', 'ppa-sales-batch-limit'].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.addEventListener('input', ppaSalesRefreshBatchUi);
+    });
+    const root = e.root;
+    // 滑鼠點擊、手指點按、輔助技術啟動都會產生 click；鍵盤 Enter／Space 由 keydown 處理（並取消原生 click）。
+    [e.en, e.dis].forEach((btn) => {
+      btn.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ppaSalesSwitchCommit(btn.dataset.dir);
+      });
+    });
+    root.addEventListener('keydown', (ev) => {
+      const k = ev.key;
+      const prev = k === 'ArrowLeft' || k === 'ArrowUp';
+      const next = k === 'ArrowRight' || k === 'ArrowDown';
+      const act = k === 'Enter' || k === ' ' || k === 'Spacebar';
+      const esc = k === 'Escape' || k === 'Esc';
+      if (!prev && !next && !act && !esc) return;
+      if (PPA_SW.busy || PPA.sales.batchInFlight || e.en.disabled) { if (!esc) ev.preventDefault(); return; }
+      if (prev) { ev.preventDefault(); ppaSalesSwitchSet('enable'); e.en.focus(); }
+      else if (next) { ev.preventDefault(); ppaSalesSwitchSet('disable'); e.dis.focus(); }
+      else if (esc) { if (PPA_SW.state !== 'neutral') { ev.preventDefault(); ppaSalesSwitchSet('neutral'); } }
+      else {
+        ev.preventDefault();
+        const dir = PPA_SW.state !== 'neutral' ? PPA_SW.state : (document.activeElement === e.dis ? 'disable' : (document.activeElement === e.en ? 'enable' : null));
+        if (dir) ppaSalesSwitchCommit(dir);
+      }
+    });
+    root.addEventListener('keyup', (ev) => { if (ev.key === ' ' || ev.key === 'Spacebar' || ev.key === 'Enter') ev.preventDefault(); });
+    // roving tabindex：未選取時，focus 移到哪一側（滑鼠、程式、輔助技術），tab stop 就跟到哪一側
+    root.addEventListener('focusin', (ev) => {
+      if (PPA_SW.state !== 'neutral' || (ev.target !== e.en && ev.target !== e.dis)) return;
+      e.en.tabIndex = ev.target === e.en ? 0 : -1;
+      e.dis.tabIndex = ev.target === e.dis ? 0 : -1;
+    });
+    root.addEventListener('focusout', (ev) => {
+      if (PPA_SW.busy) return;
+      if (ev.relatedTarget && root.contains(ev.relatedTarget)) return;
+      if (PPA_SW.state !== 'neutral') ppaSalesSwitchSet('neutral', { silent: true });
+    });
+    ppaSalesSwitchSet('neutral', { silent: true });
+    ppaSalesRefreshBatchUi();
+  }
+
+  // ── 套用到其他場次 ────────────────────────────────────────────────
+  // R54.4：預覽（dry_run）＝後端權威判定。依每個目標場次的預覽結果：
+  //   skipped（不可套用）→ checkbox 停用並顯示原因；failed → 顯示失敗原因；
+  //   unchanged → 已是相同設定；updated → 將更新 N 項。
+  // 只有「已勾選且預計會更新」的場次 ≥1 才可按「確認套用」；送出時只送已勾選且非 skipped 的場次。
+  // 結果只依後端 summary：updated_sessions > 0 才是成功（含跳過／失敗時為「部分套用完成」）。
+  PPA.sales.apply = { gen: 0, preview: new Map(), pending: false, inFlight: false, sourceId: '', productIds: [], lastOk: false };
+  function ppaSalesApplyEls() {
+    return {
+      box: document.getElementById('ppa-sales-apply-targets'),
+      out: document.getElementById('ppa-sales-apply-preview'),
+      result: document.getElementById('ppa-sales-apply-result'),
+      btn: document.getElementById('ppa-sales-apply-btn'),
+      inc: document.getElementById('ppa-sales-apply-include-open'),
+    };
+  }
+  function ppaSalesApplyFields() {
+    const fields = [...document.querySelectorAll('.ppa-sales-apply-field')].filter((x) => x.checked).map((x) => x.value);
+    if (fields.includes('stock_total')) fields.push('stock_mode');
+    return fields;
+  }
+  function ppaSalesApplyCheckedIds() {
+    return [...document.querySelectorAll('.ppa-sales-apply-target')].filter((x) => x.checked && !x.disabled).map((x) => x.value);
+  }
+  function ppaSalesApplyTargetLabel(t) {
+    const x = PPA.sales.sessions.find((y) => y.id === t.session_id);
+    return x ? `${x.name}（${x.pickup_date}）` : `${t.name || t.session_id}${t.pickup_date ? `（${t.pickup_date}）` : ''}`;
+  }
+  // 依目前預覽結果更新每列狀態、checkbox 停用與「確認套用」按鈕。
+  function ppaSalesApplyRefreshUi() {
+    const A = PPA.sales.apply;
+    const e = ppaSalesApplyEls();
+    if (!e.box || !e.btn) return;
+    const includeOpen = !!(e.inc && e.inc.checked);
+    e.box.querySelectorAll('.ppa-sales-apply-row').forEach((row) => {
+      const cb = row.querySelector('.ppa-sales-apply-target');
+      const note = row.querySelector('.ppa-sales-apply-note');
+      const t = A.preview.get(cb.value);
+      let text = ''; let tone = '';
+      if (!t) { cb.disabled = A.pending; text = A.pending ? '檢查中…' : ''; }
+      else if (t.outcome === 'skipped') {
+        cb.checked = false; cb.disabled = true; tone = 'skip';
+        text = (t.state === 'ordering_open' && !includeOpen) ? '下單中，未勾選允許覆寫，因此不會套用' : `不會套用：${t.reason}`;
+      } else {
+        cb.disabled = false;
+        if (t.outcome === 'failed') { tone = 'fail'; text = `無法套用：${(t.reasons || [t.reason]).join('；')}`; }
+        else if (t.outcome === 'unchanged') { tone = 'same'; text = '已是相同設定，不會變更'; }
+        else { tone = 'ok'; text = `可套用：將更新 ${t.changed_products} 項商品`; }
+      }
+      row.dataset.outcome = t ? t.outcome : '';
+      note.dataset.tone = tone;
+      note.textContent = text;
+      note.style.color = tone === 'skip' ? '#fbbf24' : (tone === 'fail' ? '#ff9a9a' : (tone === 'ok' ? '#86efac' : 'var(--text-secondary,#94a3b8)'));
+    });
+    const checked = ppaSalesApplyCheckedIds();
+    const willUpdate = checked.filter((id) => { const t = A.preview.get(id); return t && t.outcome === 'updated'; });
+    const fields = ppaSalesApplyFields();
+    let msg;
+    if (!fields.length) msg = '請至少勾選一個套用欄位';
+    else if (A.pending) msg = '試算中…';
+    else if (!A.lastOk) msg = A.lastError || '預覽失敗，請稍後再試';
+    else if (![...A.preview.values()].some((t) => t.outcome !== 'skipped')) msg = '沒有可套用的場次';
+    else if (!checked.length) msg = '沒有可套用的場次：請勾選可套用的目標場次';
+    else if (!willUpdate.length) {
+      msg = checked.every((id) => { const t = A.preview.get(id); return t && t.outcome === 'unchanged'; })
+        ? '勾選的場次已是相同設定，不需要再套用' : '沒有可套用的場次（勾選的場次無法套用）';
+    } else msg = `預覽（尚未寫入）：將更新 ${willUpdate.length} 個場次`;
+    if (e.out) { e.out.style.whiteSpace = 'pre-line'; e.out.textContent = msg; }
+    const off = A.inFlight || A.pending || !fields.length || !A.lastOk || willUpdate.length === 0;
+    e.btn.disabled = off;
+    e.btn.style.opacity = off ? '0.45' : '';
+    e.btn.style.cursor = off ? 'not-allowed' : '';
+  }
+  window.ppaSalesOpenApply = function ppaSalesOpenApply() {
+    const ids = [...PPA.sales.selected];
+    if (!PPA.sales.sessionId) { ppaSalesSetMsg('請先選擇來源場次', 'error'); return; }
+    if (!ids.length) { ppaSalesSetMsg('請先勾選要套用的商品', 'error'); return; }
+    if (PPA.sales.apply.inFlight) return;
+    const A = PPA.sales.apply;
+    A.sourceId = PPA.sales.sessionId; A.productIds = ids; A.preview = new Map(); A.lastOk = false; A.lastError = '';
+    const e = ppaSalesApplyEls();
+    e.box.textContent = '';
+    if (e.result) { e.result.textContent = ''; e.result.dataset.tone = ''; e.result.style.display = 'none'; }
+    const others = PPA.sales.sessions.filter((x) => x.id !== A.sourceId);
+    if (!others.length) e.box.textContent = '沒有其他場次';
+    others.forEach((x) => {
+      const row = document.createElement('div'); row.className = 'ppa-sales-apply-row'; row.style.cssText = 'margin:4px 0;font-size:13px';
+      const lab = document.createElement('label'); lab.style.cssText = 'display:block';
+      const cb = document.createElement('input'); cb.type = 'checkbox'; cb.className = 'ppa-sales-apply-target'; cb.value = x.id; cb.disabled = true;
+      cb.addEventListener('change', ppaSalesApplyRefreshUi);
+      lab.appendChild(cb);
+      lab.appendChild(document.createTextNode(` ${ppaCampaignName(x.campaign_id)}｜${x.pickup_date} ${x.pickup_start_time} ${x.name}（${PPA_EFFECTIVE_LABEL[x.effective_state] || PPA_STATUS_LABEL[x.status] || ''}）`));
+      const note = document.createElement('div'); note.className = 'ppa-sales-apply-note'; note.style.cssText = 'margin-left:22px;font-size:12px';
+      row.appendChild(lab); row.appendChild(note);
+      e.box.appendChild(row);
+    });
+    const src = PPA.sales.sessions.find((x) => x.id === A.sourceId);
+    document.getElementById('ppa-sales-apply-summary').textContent = `來源場次：${src ? src.name : ''}｜將套用 ${ids.length} 項商品的設定`;
+    showModal18('ppa-modal-sales-apply');
+    ppaSalesApplyPreview();
+  };
+  window.ppaSalesCloseApply = function ppaSalesCloseApply() { hideModal18('ppa-modal-sales-apply'); };
+  // 以「全部其他場次」試算一次：取得每個場次是否可套用與原因（後端權威），較晚回來的舊結果一律丟棄。
+  window.ppaSalesApplyPreview = async function ppaSalesApplyPreview() {
+    const A = PPA.sales.apply;
+    const e = ppaSalesApplyEls();
+    const all = [...document.querySelectorAll('.ppa-sales-apply-target')].map((x) => x.value);
+    const fields = ppaSalesApplyFields();
+    const myGen = ++A.gen;
+    if (!all.length || !fields.length) { A.pending = false; A.lastOk = !!all.length; A.preview = new Map(); ppaSalesApplyRefreshUi(); return; }
+    A.pending = true;
+    ppaSalesApplyRefreshUi();
+    try {
+      const res = await apiFetch('/api/popup-pickup/sales/apply', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+        source_session_id: A.sourceId, product_ids: A.productIds, target_session_ids: all, fields, include_open: !!(e.inc && e.inc.checked), dry_run: true,
+      }) });
+      const json = await res.json();
+      if (myGen !== A.gen) return;
+      if (!json || !json.success) { A.lastOk = false; A.lastError = (json && json.message) || '試算失敗'; A.preview = new Map(); return; }
+      A.preview = new Map((json.data.targets || []).map((t) => [t.session_id, t]));
+      A.lastOk = true; A.lastError = '';
+    } catch (err) {
+      if (myGen !== A.gen) return;
+      A.lastOk = false; A.lastError = '網路錯誤：' + err.message; A.preview = new Map();
+    } finally {
+      if (myGen === A.gen) { A.pending = false; ppaSalesApplyRefreshUi(); }
+    }
+  };
+  function ppaSalesApplyResultText(data) {
+    const s = data.summary;
+    const head = s.updated_sessions === 0 ? '未套用任何場次' : (data.outcome === 'partial' ? '部分套用完成' : '套用完成');
+    const lines = [head, `已更新：${s.updated_sessions} 個場次`];
+    if (s.updated_sessions > 0) lines.push(`已更新商品：${s.updated_products} 項`);
+    if (s.unchanged_sessions > 0) lines.push(`未變更：${s.unchanged_sessions} 個場次（已是相同設定）`);
+    lines.push(`跳過：${s.skipped_sessions} 個場次`);
+    if (s.failed_sessions > 0) lines.push(`失敗：${s.failed_sessions} 個場次`);
+    const detail = (data.targets || []).filter((t) => t.outcome === 'skipped' || t.outcome === 'failed')
+      .map((t) => `${t.name || t.session_id}：${t.outcome === 'failed' ? '失敗－' : ''}${(t.reasons && t.reasons.length ? t.reasons : [t.reason]).join('；')}`);
+    if (detail.length) lines.push('', ...detail);
+    return lines.join('\n');
+  }
+  // 套用後核對：重新讀取每個被更新的目標場次，確認選定欄位與套用結果一致（DB 權威）。
+  async function ppaSalesApplyVerifyTargets(targetIds, productIds, fields, expected) {
+    const bad = [];
+    await Promise.all(targetIds.map(async (tid) => {
+      try {
+        const res = await apiFetch(`/api/popup-pickup/sessions/${encodeURIComponent(tid)}/sales`);
+        const json = await res.json();
+        if (!json.success) { bad.push(tid); return; }
+        const byId = new Map((json.data.items || []).map((x) => [x.product_id, x]));
+        const ok = productIds.every((pid) => {
+          const want = expected.get(pid); const got = byId.get(pid);
+          if (!want || !got) return false;
+          if (fields.includes('sale_enabled') && got.sale_enabled !== want.sale_enabled) return false;
+          if (fields.includes('stock_total') && (got.stock_mode !== want.stock_mode || (got.stock_total || 0) !== (want.stock_total || 0))) return false;
+          if (fields.includes('per_order_limit') && (got.per_order_limit || 0) !== (want.per_order_limit || 0)) return false;
+          return true;
+        });
+        if (!ok) bad.push(tid);
+      } catch (_) { bad.push(tid); }
+    }));
+    return bad;
+  }
+  window.ppaSalesConfirmApply = async function ppaSalesConfirmApply() {
+    const A = PPA.sales.apply;
+    const e = ppaSalesApplyEls();
+    if (A.inFlight || A.pending || e.btn.disabled) return; // 同步鎖：快速雙擊只會有一次有效 request
+    const fields = ppaSalesApplyFields();
+    const checked = ppaSalesApplyCheckedIds().filter((id) => { const t = A.preview.get(id); return t && t.outcome !== 'skipped'; });
+    const willUpdate = checked.filter((id) => A.preview.get(id).outcome === 'updated');
+    if (!fields.length || !willUpdate.length) { ppaSalesApplyRefreshUi(); return; }
+    A.inFlight = true;
+    e.btn.disabled = true;
+    try {
+      const names = willUpdate.map((id) => `・${ppaSalesApplyTargetLabel(A.preview.get(id))}`);
+      const others = checked.length - willUpdate.length;
+      const msg = `確定要將 ${A.productIds.length} 項商品設定套用到以下 ${willUpdate.length} 個場次嗎？\n${names.join('\n')}`
+        + (others ? `\n\n另有 ${others} 個勾選的場次已是相同設定或無法套用，不會被修改。` : '')
+        + '\n\n已保留／已成立數量、既有訂單與場次資料不會改變。';
+      if (!confirm(msg)) return;
+      const sourceId = A.sourceId;
+      let json;
+      try {
+        const res = await apiFetch('/api/popup-pickup/sales/apply', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+          source_session_id: sourceId, product_ids: A.productIds, target_session_ids: checked, fields, include_open: !!(e.inc && e.inc.checked), confirm: true,
+        }) });
+        json = await res.json();
+      } catch (err) {
+        ppaSalesApplyShowResult('網路錯誤，無法確認套用結果：' + err.message + '。請重新開啟此視窗確認各場次設定。', 'none');
+        return;
+      }
+      if (!json || !json.success) { ppaSalesApplyShowResult('套用失敗，未修改任何場次：' + ((json && json.message) || '未知錯誤'), 'none'); return; }
+      const data = json.data;
+      const tone = data.summary.updated_sessions === 0 ? 'none' : (data.outcome === 'partial' ? 'partial' : 'ok');
+      ppaSalesApplyShowResult(ppaSalesApplyResultText(data), tone);
+      if (tone === 'ok') showToast(`套用完成：已更新 ${data.summary.updated_sessions} 個場次`, 'success');
+      else if (tone === 'partial') showToast(`部分套用完成：已更新 ${data.summary.updated_sessions} 個場次，請查看原因`, 'info');
+      else showToast('未套用任何場次', 'error');
+      // 套用後同步（靜默、不整頁 reload）：來源場次、販售場次清單、活動清單；再核對被更新的目標場次。
+      const updatedIds = (data.targets || []).filter((t) => t.outcome === 'updated').map((t) => t.session_id);
+      await ppaAfterMutation();
+      if (updatedIds.length) {
+        let expected = new Map();
+        try {
+          const sr = await apiFetch(`/api/popup-pickup/sessions/${encodeURIComponent(sourceId)}/sales`);
+          const sj = await sr.json();
+          if (sj.success) expected = new Map((sj.data.items || []).map((x) => [x.product_id, x]));
+        } catch (_) { /* 讀不到來源時，下方核對會標示不一致 */ }
+        const bad = await ppaSalesApplyVerifyTargets(updatedIds, A.productIds, fields, expected);
+        if (bad.length) ppaSalesApplyShowResult(ppaSalesApplyResultText(data) + `\n\n⚠ 重新讀取後有 ${bad.length} 個場次的設定與預期不一致，請重新整理後確認。`, 'partial');
+      }
+      if (A.sourceId === sourceId) ppaSalesApplyPreview(); // 以最新資料重算各場次狀態（剛更新的場次會顯示「已是相同設定」）
+    } finally {
+      A.inFlight = false;
+      ppaSalesApplyRefreshUi();
+    }
+  };
+  function ppaSalesApplyShowResult(text, tone) {
+    const el = ppaSalesApplyEls().result;
+    if (!el) return;
+    el.style.display = 'block';
+    el.dataset.tone = tone;
+    el.textContent = text;
+    el.style.whiteSpace = 'pre-line';
+    el.style.borderColor = tone === 'ok' ? '#22c55e' : (tone === 'partial' ? '#f59e0b' : '#64748b');
+    el.style.color = tone === 'ok' ? '#86efac' : (tone === 'partial' ? '#fcd34d' : 'var(--text-primary,#f1f5f9)');
+  }
+  PPA.salesRefreshSessions = ppaSalesRefreshSelectorsAsync;
+
+})();

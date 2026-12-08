@@ -1,0 +1,275 @@
+/* public/css/geo-heatmap.css — fix18-10-hotfix30-B5-R5.3-A1.1
+ * Geo Intelligence Heatmap Dashboard Integration
+ *
+ * 命名原則沿用 geo-intelligence.css（需求文件四之 4.1）：所有選擇器一律
+ * .geo-heat- 開頭，不使用泛用選擇器，避免污染全站其他頁面。
+ * 斷點：390 / 768 / 1024 / 1440（需求文件十四）。全部顏色搭配文字，
+ * 不單靠顏色表達（需求文件十六、二十）。全站預設 Dark Theme，這裡的顏色
+ * 全部用 CSS 變數或明確在深色底下可讀的色碼（需求文件十五）。
+ */
+
+.geo-heat-tabbar {
+  display: flex;
+  gap: 6px;
+  margin: 10px 0 14px;
+  border-bottom: 1px solid var(--border, #333);
+  flex-wrap: wrap;
+}
+.geo-heat-tab-btn {
+  padding: 8px 16px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--text-secondary, #999);
+  font-size: .86rem;
+  font-weight: 600;
+  cursor: pointer;
+  border-radius: 6px 6px 0 0;
+}
+.geo-heat-tab-btn:hover { background: var(--bg-hover, #2a2a2a); color: var(--text-primary, #f0f0f0); }
+.geo-heat-tab-btn:focus-visible { outline: 2px solid var(--accent, #f5a623); outline-offset: 2px; }
+.geo-heat-tab-btn.is-active {
+  color: var(--accent, #f5a623);
+  border-bottom-color: var(--accent, #f5a623);
+}
+
+.geo-heat-root { margin: 6px 0 20px; }
+
+.geo-heat-controlbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--border, #333);
+  border-radius: var(--radius, 10px);
+  background: var(--bg-panel, #1a1a1a);
+  margin-bottom: 12px;
+}
+.geo-heat-ctl-group { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.geo-heat-ctl-label { font-size: .72rem; color: var(--text-secondary, #999); margin-right: 4px; }
+.geo-heat-ctl-btn {
+  padding: 4px 10px;
+  font-size: .76rem;
+  border-radius: 999px;
+  border: 1px solid var(--border, #333);
+  background: var(--bg-card, #222);
+  color: var(--text-primary, #f0f0f0);
+  cursor: pointer;
+}
+.geo-heat-ctl-btn[aria-pressed="true"] {
+  background: var(--accent, #f5a623);
+  border-color: var(--accent, #f5a623);
+  color: #1a1a1a;
+  font-weight: 700;
+}
+.geo-heat-ctl-btn:focus-visible { outline: 2px solid var(--accent, #f5a623); outline-offset: 2px; }
+.geo-heat-toggle-label { display: flex; align-items: center; gap: 6px; font-size: .8rem; cursor: pointer; }
+
+.geo-heat-loading {
+  font-size: .8rem;
+  color: var(--text-secondary, #999);
+  padding: 8px 4px;
+}
+.geo-heat-error {
+  font-size: .82rem;
+  color: #fecaca;
+  background: rgba(229, 57, 53, .12);
+  border: 1px solid var(--danger, #e53935);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin-bottom: 10px;
+}
+
+.geo-heat-legend { display: flex; flex-wrap: wrap; gap: 10px; margin: 8px 0; }
+.geo-heat-legend-item { display: inline-flex; align-items: center; gap: 5px; font-size: .76rem; color: var(--text-secondary, #999); }
+.geo-heat-legend-item i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; }
+
+.geo-heat-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+  margin-top: 10px;
+}
+.geo-heat-section-title { font-weight: 700; font-size: .84rem; margin: 6px 0; color: var(--text-primary, #f0f0f0); }
+.geo-heat-summary, .geo-heat-coverage {
+  font-size: .8rem;
+  line-height: 1.7;
+  color: var(--text-primary, #f0f0f0);
+}
+.geo-heat-coverage-item {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 0;
+  border-bottom: 1px dashed var(--border, #333);
+  font-size: .78rem;
+}
+.geo-heat-coverage-label { color: var(--text-secondary, #999); }
+.geo-heat-coverage-value { font-weight: 700; }
+.geo-heat-coverage-note { color: var(--text-muted, #666); font-size: .68rem; }
+
+.geo-heat-ranking-list { list-style: none; margin: 0; padding: 0; max-height: 360px; overflow-y: auto; }
+.geo-heat-rank-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: .8rem;
+  color: var(--text-primary, #f0f0f0);
+}
+.geo-heat-rank-item:hover { background: var(--bg-hover, #2a2a2a); }
+.geo-heat-rank-item:focus-visible { outline: 2px solid var(--accent, #f5a623); outline-offset: -2px; }
+.geo-heat-rank-item.is-selected { background: var(--bg-active, #333); border-left: 3px solid var(--accent, #f5a623); }
+.geo-heat-rank-index { width: 18px; color: var(--text-muted, #666); font-size: .72rem; }
+.geo-heat-rank-name { flex: 1 1 auto; }
+.geo-heat-rank-bar { position: absolute; left: 0; bottom: 0; height: 2px; background: var(--accent, #f5a623); opacity: .5; }
+.geo-heat-rank-value { font-weight: 700; font-size: .76rem; }
+.geo-heat-no-coord { font-size: .68rem; color: var(--text-muted, #666); margin-left: 6px; }
+
+/* ── Responsive：390 / 768 / 1024 / 1440（需求文件十四）───────────── */
+@media (max-width: 1024px) {
+  .geo-heat-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 768px) {
+  .geo-heat-controlbar { gap: 10px; padding: 8px 10px; }
+  .geo-heat-ctl-label { width: 100%; margin-bottom: 2px; }
+}
+@media (max-width: 390px) {
+  .geo-heat-tab-btn { padding: 7px 12px; font-size: .8rem; }
+  .geo-heat-ctl-btn { padding: 4px 8px; font-size: .72rem; }
+  .geo-heat-ranking-list { max-height: 260px; }
+}
+
+/* fix18-10-hotfix30-B5-R5.4-G1.2：Visitor Layer 沒有真實座標可畫時的地圖
+   覆蓋文字（DOM 文字，不是 Leaflet Layer，不會被誤認成 Marker）。地圖容器
+   本身（.leaflet-container）由 Leaflet 自己設定 position:relative，這裡的
+   絕對定位可以正確相對於地圖本身置中。 */
+.geo-heat-visitor-map-overlay {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 500; /* 低於 Leaflet 控制項(1000)，高於一般 tile/layer */
+  background: rgba(15, 23, 42, 0.85);
+  color: #f1f5f9;
+  padding: 12px 18px;
+  border-radius: 10px;
+  font-size: 13px;
+  line-height: 1.6;
+  white-space: pre-line;
+  text-align: center;
+  max-width: 80%;
+  pointer-events: none;
+}
+
+/* fix18-10-hotfix30-B5-R5.4-G1.3：Coverage Explanation（取代原本模糊的
+   「資料不足」/「目前沒有可顯示的熱區資料」）。資料狀態用不同左邊框
+   顏色區分，文字本身仍是主要傳達手段（不只靠顏色）。
+   目前 _geoHeatBuildCoverageExplanationText() 只會產生三種 data-state：
+   no_business_data／no_geo_data／partial_coverage（見 geo-heatmap-ui.js）。
+   full_coverage／error 目前沒有任何程式路徑會設定，故不在此新增對應的
+   顏色規則——避免重演 G1.3.1 那種「寫了但永遠不會被觸發」的死 CSS。 */
+.geo-heat-coverage-explanation { margin: 8px 0; }
+
+/* fix18-10-hotfix30-B5-R5.4-G1.4.1 Root Cause（見
+   R5.4-G1.4.1_BASELINE_REALITY_AUDIT.md 第四節）：G1.3.1 當時把修正做成
+   `[data-theme="dark"]` / `.geo-live-theme-dark` 覆寫規則，抄了
+   geo-live-layer.css 的既有寫法，但整個專案裡「從來沒有任何程式碼」會把
+   `data-theme="dark"` 屬性或 `.geo-live-theme-dark` class 加到任何 DOM
+   元素上（實際 grep 全專案 public/js、*.html 為零筆）。這個 App 本身沒有
+   Light/Dark 切換機制——`public/css/main.css` 的 `:root` 直接把
+   --bg-panel/--text-primary 等變數定成深色系（全站唯一固定主題），本檔案
+   其餘規則（.geo-heat-summary、.geo-heat-controlbar…）也全部是直接用
+   `var(--bg-panel, #1a1a1a)` / `var(--text-primary, #f0f0f0)` 之類的變數＋
+   深色 fallback，沒有任何 theme-gating。G1.3.1 幫這個區塊寫的深色樣式因此
+   是「永遠不會被瀏覽器選中的死規則」，實際生效的只有上面沒有 gating 的
+   基礎規則：`background:#f8fafc`（近白）＋沒有自訂 `color`（繼承 body 的
+   淺色文字），等於「近白底＋淺色字」，就是使用者截圖看到的「白色橫條、
+   文字幾乎看不見」。修法：拿掉錯誤的 theme-gating，比照本檔案其餘規則
+   直接用 CSS 變數（深色 fallback），跟全站唯一主題一致，不用等一個不存在
+   的 toggle。 */
+.geo-heat-coverage-explanation-text {
+  margin: 0 0 4px;
+  padding: 10px 12px;
+  border-left: 3px solid var(--border, #475569);
+  background: var(--bg-card, #1e293b);
+  color: var(--text-primary, #e2e8f0);
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.geo-heat-coverage-explanation-text[data-state="no_business_data"] { border-left-color: #94a3b8; }
+.geo-heat-coverage-explanation-text[data-state="no_geo_data"] { border-left-color: #f59e0b; }
+.geo-heat-coverage-explanation-text[data-state="partial_coverage"] { border-left-color: #3b82f6; }
+.geo-heat-coverage-explanation-note {
+  margin: 0;
+  padding: 6px 12px;
+  font-size: 12px;
+  color: var(--text-secondary, #94a3b8);
+  font-style: italic;
+}
+/* 空內容不得保留高度（需求文件五）。 */
+.geo-heat-coverage-explanation-text:empty,
+.geo-heat-coverage-explanation-note:empty { display: none; }
+
+/* ════════════════════════════════════════════════════════════════
+ * fix18-10-hotfix30-B5-R5.4-G1.4 — Map Label Rendering & Honest
+ * Drawable-State Fix
+ *
+ * Root Cause（白色空白橫條）：`.geo-heat-layer-toggle` / `.geo-heat-layer-btn`
+ * 這兩個 class 從 R5.3-A1.2 建立 Order/Visitor Layer 切換按鈕以來，
+ * `public/js/geo-heatmap-ui.js` 的 geoHeatUiLayerToggleHtml() 一直有輸出
+ * 這兩個 class 名稱，但這支 CSS 檔案裡從來沒有對應的規則——瀏覽器對沒有
+ * 任何 CSS 的 <button> 套用預設樣式（多半是淺灰/白底、系統字型），在全站
+ * Dark Theme 底下就是一條突兀的白色空白橫條。修法：比照本檔案其餘控制項
+ * （.geo-heat-ctl-btn／.geo-heat-tab-btn）已經在用的 CSS 變數 + 深色
+ * fallback 慣例補上樣式，不新造一套視覺語言。
+ * ════════════════════════════════════════════════════════════════ */
+.geo-heat-layer-toggle {
+  display: flex;
+  gap: 6px;
+  margin: 0 0 10px;
+  flex-wrap: wrap;
+}
+.geo-heat-layer-btn {
+  padding: 6px 14px;
+  font-size: .78rem;
+  font-weight: 600;
+  border-radius: 999px;
+  border: 1px solid var(--border, #333);
+  background: var(--bg-card, #222);
+  color: var(--text-primary, #f0f0f0);
+  cursor: pointer;
+}
+.geo-heat-layer-btn:hover { background: var(--bg-hover, #2a2a2a); }
+.geo-heat-layer-btn:focus-visible { outline: 2px solid var(--accent, #f5a623); outline-offset: 2px; }
+.geo-heat-layer-btn.is-active,
+.geo-heat-layer-btn[aria-pressed="true"] {
+  background: var(--accent, #f5a623);
+  border-color: var(--accent, #f5a623);
+  color: #1a1a1a;
+}
+
+/* 常駐 District Label（G1.4 新增）——只顯示行政區名稱，跟 Leaflet 預設
+   tooltip 樣式區隔開，確保深色/淺色主題下都可讀，且不會被誤認為互動式
+   按鈕或假 Marker（no pointer-events，純文字標籤）。*/
+.geo-heat-map-label {
+  background: rgba(15, 23, 42, .82);
+  color: #f1f5f9;
+  border: none;
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 11px;
+  font-weight: 600;
+  box-shadow: none;
+  pointer-events: none;
+}
+.geo-heat-map-label::before { display: none; } /* 拿掉 Leaflet tooltip 預設小箭頭，避免跟 Marker 圖示重疊 */
+
+/* Order Layer 的誠實空狀態覆蓋文字，共用 .geo-heat-visitor-map-overlay
+   既有樣式（背景/文字/定位規則相同，only 語意上是 Order 版本），這裡只
+   加一個可辨識的 class 供測試／未來擴充用，不重複定義樣式。*/
+.geo-heat-order-map-overlay { /* 目前沿用 .geo-heat-visitor-map-overlay 全部樣式，故留空，僅作語意標記 */ }

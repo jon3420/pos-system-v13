@@ -224,7 +224,16 @@
 
   const state = {}; // per-store 執行期狀態（不落地）
 
-  async function initLineMemberGate(config, ids, onEvent) {
+  // H1.4.10 section E/F：opts.skipLoginCallback（新增第 4 個選填參數，預設
+  // undefined／false，完全不影響既有呼叫端行為）——當這次初始化 LIFF「唯一」
+  // 的理由是 auto_identify_enabled（gate 未啟用、也不是 cart handoff）時，
+  // 呼叫端會傳 true，跳過既有 hotfix25「登入返回自動驗證」流程。原因：該
+  // 既有流程只檢查 isLoggedIn()，不檢查 isInClient()，且送出的 gate_stage
+  // 固定是 'callback'，與被動辨識需要的 6 條件（含 isInClient）／
+  // gate_stage='liff_auto_identify' 不符，交由 tryPassiveLiffIdentification()
+  // 專責處理，避免同一次頁面載入意外送出兩筆語意不同的 verify 請求。
+  // gate_enabled=true 的既有呼叫路徑完全不受影響（不傳這個參數）。
+  async function initLineMemberGate(config, ids, onEvent, opts) {
     const storeId = config.store_id;
     state[storeId] = { config, liffReady: false };
     if (!config.liff_id) return state[storeId];
@@ -232,9 +241,11 @@
       await loadLiffSdk();
       await global.liff.init({ liffId: config.liff_id });
       state[storeId].liffReady = true;
-      try {
-        state[storeId].loginCallbackResult = await handleLineMemberLoginCallback(storeId, ids, onEvent);
-      } catch (e) { /* never let callback handling block the page */ }
+      if (!(opts && opts.skipLoginCallback)) {
+        try {
+          state[storeId].loginCallbackResult = await handleLineMemberLoginCallback(storeId, ids, onEvent);
+        } catch (e) { /* never let callback handling block the page */ }
+      }
     } catch (e) {
       console.warn('[line-member-gate] LIFF 初始化失敗:', e.message);
       state[storeId].liffReady = false;
@@ -417,16 +428,134 @@
     try { return await global.liff.getProfile(); } catch (e) { return null; }
   }
 
+  // ══════════════════════════════════════════════════════════════════
+  // H1.4.10 hotfix30-B5-R5.4-FRIEND-LIVE（TASK 4／Security Gate 3：Safe
+  // Client Diagnostic Mode，不是 admin authentication）——這支模組跑在
+  // 顧客的 LIFF 點餐頁，沒有 staff JWT／後台登入可以重用，所以這個面板
+  // 「不能」宣稱是 admin-only。它只是一個店家自己選擇開啟、且需要額外在
+  // 網址帶一次性參數才會出現的診斷面板，目的只是讓真機能直接看到
+  // getFriendship() 到底回傳 true／false／還是 error，不是新的信任來源，
+  // 不影響任何既有判斷邏輯。明確禁止項目：不記錄 ID token／access
+  // token／原始 LINE userId／member_session token／JWT／任何 Secret／
+  // 完整後端回應／PII，只記錄布林值／字串代碼／訊息這幾種安全欄位。
+  // ══════════════════════════════════════════════════════════════════
+  let _friendDiagnostic = {
+    liffId: '', isInClient: null, isLoggedIn: null,
+    getFriendshipCalled: false, friendFlag: null,
+    errorCode: '', errorMessage: '', updatedAt: 0,
+  };
+  function _resetFriendDiagnostic(liffId) {
+    _friendDiagnostic = {
+      liffId: liffId || '', isInClient: null, isLoggedIn: null,
+      getFriendshipCalled: false, friendFlag: null,
+      errorCode: '', errorMessage: '', updatedAt: Date.now(),
+    };
+  }
+  // 供管理端／診斷面板讀取目前快照（純讀取，不含任何敏感欄位）。
+  function getFriendDiagnosticSnapshot() { return Object.assign({}, _friendDiagnostic); }
+
+  // TASK 4／Security Gate 3：Safe Client Diagnostic Mode——只在明確的
+  // 「店家自己選擇開啟」+「網址帶一次性除錯參數」兩個條件同時成立才顯示
+  // （config.friend_diagnostic_enabled === true 且 ?line_friend_debug=1）。
+  // 這不是 admin authentication（顧客頁沒有 staff JWT 可用），所以內容
+  // 必須完全無敏感資訊：只顯示 LIFF ID／isInClient／isLoggedIn／
+  // getFriendship called／friendFlag／safe error code／generic error
+  // message。明確禁止：LINE UID／idToken／accessToken／member_session／
+  // JWT／Secret／完整後端回應／PII。正式環境 config flag 預設 false，
+  // 不會加入永久顯示給一般顧客的 debug UI。
+  let friendDiagnosticEl = null;
+  function hideFriendDiagnosticPanel() {
+    if (friendDiagnosticEl && friendDiagnosticEl.parentNode) friendDiagnosticEl.parentNode.removeChild(friendDiagnosticEl);
+    friendDiagnosticEl = null;
+  }
+  function _isFriendDiagnosticRequested() {
+    try { return new URLSearchParams(window.location.search).get('line_friend_debug') === '1'; }
+    catch (e) { return false; }
+  }
+  function _renderFriendDiagnosticRows() {
+    const d = getFriendDiagnosticSnapshot();
+    const rows = [
+      ['LIFF ID', d.liffId || '(empty)'],
+      ['isInClient', d.isInClient === null ? '(unknown)' : String(d.isInClient)],
+      ['isLoggedIn', d.isLoggedIn === null ? '(unknown)' : String(d.isLoggedIn)],
+      ['getFriendship called', String(!!d.getFriendshipCalled)],
+      ['friendFlag', d.friendFlag === null ? '(null)' : String(d.friendFlag)],
+      ['error code', d.errorCode || '(none)'],
+      ['error message', d.errorMessage || '(none)'],
+    ];
+    return rows.map(([k, v]) => `<div style="display:flex;justify-content:space-between;gap:12px;padding:4px 0;border-bottom:1px solid #eee">
+      <span style="color:#888">${escapeHtml(k)}</span><span style="font-family:monospace;text-align:right;word-break:break-all">${escapeHtml(v)}</span>
+    </div>`).join('');
+  }
+  function showFriendDiagnosticPanel(storeId, config) {
+    hideFriendDiagnosticPanel();
+    friendDiagnosticEl = document.createElement('div');
+    friendDiagnosticEl.id = 'lineFriendDiagnosticPanel';
+    friendDiagnosticEl.style.cssText = `position:fixed;right:12px;bottom:12px;z-index:100000;background:#fff;
+      border:1px solid #ddd;border-radius:12px;max-width:320px;width:calc(100vw - 24px);
+      box-shadow:0 4px 20px rgba(0,0,0,.2);font-family:inherit;padding:12px;`;
+    friendDiagnosticEl.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+        <strong style="font-size:13px">LINE Friendship 診斷（Safe Client Diagnostic Mode，測試用）</strong>
+        <button id="lfdCloseBtn" aria-label="關閉" style="border:0;background:transparent;color:#999;font-size:16px;cursor:pointer">✕</button>
+      </div>
+      <div id="lfdRows" style="font-size:12px">${_renderFriendDiagnosticRows()}</div>
+      <button id="lfdRefreshBtn" style="margin-top:8px;width:100%;padding:8px;border:1px solid #06C755;border-radius:8px;background:#fff;color:#06C755;font-size:12px;cursor:pointer">重新呼叫 getFriendship()</button>
+    `;
+    document.body.appendChild(friendDiagnosticEl);
+    const closeBtn = document.getElementById('lfdCloseBtn');
+    const refreshBtn = document.getElementById('lfdRefreshBtn');
+    if (closeBtn) closeBtn.addEventListener('click', hideFriendDiagnosticPanel);
+    if (refreshBtn) refreshBtn.addEventListener('click', async () => {
+      await getClientFriendFlag();
+      const rowsEl = document.getElementById('lfdRows');
+      if (rowsEl) rowsEl.innerHTML = _renderFriendDiagnosticRows();
+    });
+    return friendDiagnosticEl;
+  }
+  // 供頁面 bootstrap 呼叫的唯一入口：條件缺一不可才會真的顯示面板，絕不
+  // 因為呼叫這支函式本身而觸發任何登入／驗證流程。
+  function maybeShowFriendDiagnosticPanel(storeId, config) {
+    try {
+      if (!config || !config.friend_diagnostic_enabled) return { shown: false, reason: 'disabled' };
+      if (!_isFriendDiagnosticRequested()) return { shown: false, reason: 'not_requested' };
+      _resetFriendDiagnostic(config.liff_id || '');
+      showFriendDiagnosticPanel(storeId, config);
+      return { shown: true };
+    } catch (e) { return { shown: false, reason: 'exception' }; }
+  }
+
   // fix18-10-hotfix26（需求文件三）：取得目前登入者的好友狀態。每次登入／每次
   // verify 都重新呼叫一次（不只在第一次建立會員時取得），使用者今天才加入的話
   // 狀態才能被更新。API 失敗一律回傳 null（未知），絕不拋出例外阻擋登入流程，
   // 也絕不把例外直接顯示給顧客（只 console.warn）。
   async function getClientFriendFlag() {
+    _friendDiagnostic.updatedAt = Date.now();
     try {
-      if (!global.liff || typeof global.liff.getFriendship !== 'function') return null;
+      _friendDiagnostic.isInClient = (global.liff && typeof global.liff.isInClient === 'function') ? !!global.liff.isInClient() : null;
+      _friendDiagnostic.isLoggedIn = (global.liff && typeof global.liff.isLoggedIn === 'function') ? !!global.liff.isLoggedIn() : null;
+      if (!global.liff || typeof global.liff.getFriendship !== 'function') {
+        _friendDiagnostic.getFriendshipCalled = false;
+        _friendDiagnostic.errorCode = 'GET_FRIENDSHIP_UNAVAILABLE';
+        _friendDiagnostic.errorMessage = 'liff.getFriendship() 不存在（LIFF SDK 未載入或版本過舊）';
+        return null;
+      }
+      _friendDiagnostic.getFriendshipCalled = true;
       const friendship = await global.liff.getFriendship();
-      return typeof (friendship && friendship.friendFlag) === 'boolean' ? friendship.friendFlag : null;
+      const flag = typeof (friendship && friendship.friendFlag) === 'boolean' ? friendship.friendFlag : null;
+      _friendDiagnostic.friendFlag = flag;
+      if (flag === null) {
+        _friendDiagnostic.errorCode = 'FRIENDFLAG_NOT_BOOLEAN';
+        _friendDiagnostic.errorMessage = 'getFriendship() 有回傳，但 friendFlag 不是布林值';
+      } else {
+        _friendDiagnostic.errorCode = '';
+        _friendDiagnostic.errorMessage = '';
+      }
+      return flag;
     } catch (e) {
+      _friendDiagnostic.friendFlag = null;
+      _friendDiagnostic.errorCode = (e && e.code) || 'GET_FRIENDSHIP_ERROR';
+      _friendDiagnostic.errorMessage = (e && e.message) || String(e);
       console.warn('[LINE Member] Unable to get friendship status:', e.message);
       return null;
     }
@@ -600,6 +729,9 @@
         _verifyRetryAttempt = 0;
         clearReauthAttemptedFlag();
         saveMemberSession(storeId, json);
+        // B4：backend verify 是「可信狀態更新」的來源之一，成功後立即 reconcile，
+        // 讓已經開著的 friend_entry／friend_checkout Guide（若有）跟著關閉。
+        reconcileFriendGuide(storeId, json);
         return json;
       }
       // fix18-10-hotfix26-G（需求文件二十一）：後端仍回傳 EXPIRED_ID_TOKEN（例如
@@ -616,6 +748,147 @@
     } catch (e) {
       console.warn('[line-member-gate] verifyWithBackend failed:', e.message);
       return { success: false, reason: 'exception', code: 'UNKNOWN_VERIFY_ERROR' };
+    }
+  }
+
+  // ══════════════════════════════════════════════════════════════════
+  // H1.4.10 section D/E/F：LIFF 內被動辨識會員（「由 LINE LIFF 進入時自動
+  // 辨識會員」，line_member_auto_identify_enabled）。
+  //
+  // 與既有 verifyWithBackend() 的關鍵差異：verifyWithBackend() 在 Token
+  // 過期時會呼叫 recoverLineLoginSession()，該函式內部會呼叫
+  // global.liff.login()（見上方）。被動辨識絕對不能觸發 liff.login()（需求
+  // 文件五／七：不強迫登入、外部瀏覽器不能被強制登入），因此這裡改用獨立、
+  // 不含任何 login()/recovery 呼叫的精簡驗證路徑：Token 沒準備好就直接視為
+  // 「略過」，絕不嘗試重新登入或重試。
+  // ══════════════════════════════════════════════════════════════════
+
+  // metadata 白名單（需求文件十四）：只允許這幾個欄位，絕不含 Token／UID／
+  // 電話／地址等個資。page_type 用既有 order_mode 欄位當值即可，不新建欄位。
+  function _buildAutoIdentifyMetadata(config, ids, extra) {
+    const env = detectBrowserEnvironment();
+    const meta = {
+      page_type: (ids && ids.order_mode) || '',
+      environment: env.browser || 'other',
+      gate_mode: (config && config.gate_mode) || 'disabled',
+    };
+    if (extra && typeof extra === 'object') {
+      ['reason_code', 'is_in_client', 'is_logged_in', 'has_existing_session', 'has_cart'].forEach((k) => {
+        if (extra[k] !== undefined) meta[k] = extra[k];
+      });
+    }
+    return meta;
+  }
+
+  function _emitAutoIdentifyEvent(onEvent, eventName, config, ids, extra) {
+    try { onEvent && onEvent(eventName, { metadata: _buildAutoIdentifyMetadata(config, ids, extra) }); }
+    catch (e) { /* Analytics 失敗絕不可阻擋下單流程 */ }
+  }
+
+  // getFreshLineIdToken() 回傳的內部代碼 → 對外 reason_code 白名單（需求文件
+  // 十四）的對應表，避免把內部診斷代碼（例如 ID_TOKEN_EXPIRED_OR_EXPIRING）
+  // 直接外洩成事件欄位值。
+  function _reasonCodeFromTokenCode(code) {
+    if (code === 'ID_TOKEN_MISSING') return 'id_token_missing';
+    if (code === 'ID_TOKEN_EXPIRED_OR_EXPIRING') return 'id_token_expired';
+    if (code === 'LINE_NOT_LOGGED_IN') return 'not_logged_in';
+    if (code === 'LIFF_NOT_AVAILABLE') return 'liff_init_failed';
+    return 'unknown';
+  }
+  function _reasonCodeFromVerifyResult(result) {
+    if (!result) return 'network_error';
+    if (result.reason === 'exception') return 'network_error';
+    if (result.reason === 'token_not_ready') return _reasonCodeFromTokenCode(result.code);
+    return 'verify_failed';
+  }
+
+  // 不含 liff.login()／recoverLineLoginSession() 呼叫的精簡驗證路徑，專供
+  // tryPassiveLiffIdentification() 使用。Token 未就緒／過期一律直接回傳
+  // 失敗，交由呼叫端記錄 skipped/failed，絕不嘗試恢復登入。
+  async function _passiveVerifyWithBackend(storeId, extra) {
+    try {
+      const tokenResult = await getFreshLineIdToken(storeId, { minValiditySeconds: 60 });
+      if (!tokenResult.ok) return { success: false, reason: 'token_not_ready', code: tokenResult.code };
+      const idToken = tokenResult.idToken;
+      const accessToken = global.liff.getAccessToken();
+      const friendFlag = await getClientFriendFlag();
+      const body = {
+        id_token: idToken,
+        access_token: accessToken,
+        friend_flag: friendFlag,
+        visitor_id: extra && extra.visitor_id,
+        session_id: extra && extra.session_id,
+        cart_id: extra && extra.cart_id,
+        attribution: extra && extra.attribution,
+        analytics: { gate_stage: 'liff_auto_identify', order_mode: extra && extra.order_mode },
+      };
+      const res = await fetch('/api/line-member/verify?store_id=' + encodeURIComponent(storeId), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const json = await res.json();
+      if (json && json.success) {
+        saveMemberSession(storeId, json);
+        // B4：被動辨識（Auto Identify）成功也是一種「可信狀態更新」，同樣要
+        // reconcile——即使 Guide 是在被動辨識完成之前就已經開著。
+        reconcileFriendGuide(storeId, json);
+      }
+      return json;
+    } catch (e) {
+      return { success: false, reason: 'exception', code: 'UNKNOWN_VERIFY_ERROR' };
+    }
+  }
+
+  // 同一頁 load 期間，同一店家最多真正嘗試一次（需求文件十六第 7 點：「同一頁
+  // load → 不重複 Auto Identify」）。這是記憶體旗標（per store_id），不落地，
+  // 重新整理頁面會重置，允許下一次頁面載入重新嘗試。
+  const _autoIdentifyAttemptedThisLoad = {};
+
+  // 供 line-order.html／line-shipping.html 共用呼叫（需求文件六）。config 需含
+  // auto_identify_enabled（line_member_auto_identify_enabled==='1'）與 liff_id。
+  // 條件缺一不可才會真正嘗試背景驗證；任何條件不符一律安全 skip，絕不拋出
+  // 例外、絕不呼叫 liff.login()、絕不阻擋外部瀏覽器的匿名下單流程。
+  async function tryPassiveLiffIdentification(storeId, config, ids, onEvent) {
+    const hasCart = !!(ids && ids.cart_id);
+    if (!config || !config.auto_identify_enabled) return { attempted: false, reason: 'auto_identify_disabled' };
+    if (!config.liff_id) return { attempted: false, reason: 'missing_liff_id' };
+    const existingSession = getMemberSession(storeId);
+    if (existingSession) {
+      _emitAutoIdentifyEvent(onEvent, 'line_liff_auto_identify_skipped', config, ids, { reason_code: 'already_identified', has_existing_session: true, has_cart: hasCart });
+      return { attempted: false, reason: 'already_identified' };
+    }
+    if (_autoIdentifyAttemptedThisLoad[storeId]) {
+      return { attempted: false, reason: 'already_identified' };
+    }
+    if (!isLiffAvailable(storeId)) {
+      _emitAutoIdentifyEvent(onEvent, 'line_liff_auto_identify_skipped', config, ids, { reason_code: 'liff_init_failed', has_cart: hasCart });
+      return { attempted: false, reason: 'liff_init_failed' };
+    }
+    const isInClient = typeof global.liff.isInClient === 'function' ? !!global.liff.isInClient() : false;
+    if (!isInClient) {
+      _emitAutoIdentifyEvent(onEvent, 'line_liff_auto_identify_skipped', config, ids, { reason_code: 'not_in_line_client', is_in_client: false, has_cart: hasCart });
+      return { attempted: false, reason: 'not_in_line_client' };
+    }
+    const isLoggedIn = typeof global.liff.isLoggedIn === 'function' ? !!global.liff.isLoggedIn() : false;
+    if (!isLoggedIn) {
+      _emitAutoIdentifyEvent(onEvent, 'line_liff_auto_identify_skipped', config, ids, { reason_code: 'not_logged_in', is_in_client: true, is_logged_in: false, has_cart: hasCart });
+      return { attempted: false, reason: 'not_logged_in' };
+    }
+    _autoIdentifyAttemptedThisLoad[storeId] = true;
+    _emitAutoIdentifyEvent(onEvent, 'line_liff_auto_identify_started', config, ids, { is_in_client: true, is_logged_in: true, has_existing_session: false, has_cart: hasCart });
+    try {
+      const result = await _passiveVerifyWithBackend(storeId, ids || {});
+      if (result && result.success) {
+        // success 事件由後端 /verify（gate_stage=liff_auto_identify）負責記錄
+        // （需求文件六：真實辨識成功與否只能由後端確認），前端不重複送出。
+        return { attempted: true, ok: true };
+      }
+      _emitAutoIdentifyEvent(onEvent, 'line_liff_auto_identify_failed', config, ids, { reason_code: _reasonCodeFromVerifyResult(result), is_in_client: true, is_logged_in: true, has_cart: hasCart });
+      return { attempted: true, ok: false, code: result && result.code };
+    } catch (e) {
+      _emitAutoIdentifyEvent(onEvent, 'line_liff_auto_identify_failed', config, ids, { reason_code: 'network_error', is_in_client: true, is_logged_in: true, has_cart: hasCart });
+      return { attempted: true, ok: false, error: true };
     }
   }
 
@@ -794,6 +1067,574 @@
       </div>`;
     document.body.appendChild(gateEl);
     return gateEl;
+  }
+
+  // ══════════════════════════════════════════════════════════════════
+  // H1.4.10 Phase 2：friend_entry／friend_checkout 免登入加好友引導
+  // （public/js/line-member-gate.js 是唯一共用實作，line-order.html／
+  // line-shipping.html 都呼叫這裡，不各寫一套）。
+  //
+  // 與既有 showMemberGate()／showFriendRequiredGate() 的關鍵差異：那兩個是
+  // 「強制」Gate（Promise 直到使用者完成登入／加好友才 resolve，用來擋
+  // checkout/entry）。這裡是柔性引導——顯示與否完全不影響任何既有流程的
+  // 時序，呼叫端不需要、也不應該 await 這個函式來決定是否可以繼續下單。
+  // ══════════════════════════════════════════════════════════════════
+  let friendGuideEl = null;
+
+  function closeFriendGuideModal() {
+    if (friendGuideEl && friendGuideEl.parentNode) friendGuideEl.parentNode.removeChild(friendGuideEl);
+    friendGuideEl = null;
+  }
+
+  // 同一瀏覽器 session、同一店家、同一 mode 最多顯示一次（需求文件十一）。
+  // 只存布林旗標，不含 LINE UID 或任何識別資訊。
+  function _friendGuideSeenKey(storeId, mode) { return `line_friend_guide_seen_${storeId}_${mode}`; }
+  function hasSeenFriendGuide(storeId, mode) {
+    try { return sessionStorage.getItem(_friendGuideSeenKey(storeId, mode)) === '1'; } catch (e) { return false; }
+  }
+  function markFriendGuideSeen(storeId, mode) {
+    try { sessionStorage.setItem(_friendGuideSeenKey(storeId, mode), '1'); } catch (e) {}
+  }
+
+  // 目前已知的好友狀態（需求文件十：Case B/C 判斷依據）。只讀取既有、已由
+  // 後端驗證過的 member_session 本地快取（saveMemberSession() 寫入的
+  // is_friend 欄位），絕不自行猜測或因為使用者按過「加入官方 LINE」就當作
+  // true——那個按鈕只代表「被導去加好友頁」，不代表已驗證成為好友（需求
+  // 文件九）。
+  function knownFriendStatus(storeId) {
+    const session = getMemberSession(storeId);
+    if (!session) return 'unknown';
+    return normalizeServerFriendStatus(session) === true ? 'friend'
+      : (normalizeServerFriendStatus(session) === false ? 'non_friend' : 'unknown');
+  }
+
+  // ══════════════════════════════════════════════════════════════════
+  // H1.4.10 HISTORICAL-FRIEND-FIRST-TOUCH
+  //
+  // 一次性、opportunistic 的 first-touch backfill：處理「在 POS 會員系統
+  // 完成以前就已經加入官方帳號，但從未進過 LIFF」的歷史好友。呼叫後端
+  // authoritative-friend-sync（後端親自向 LINE Platform 驗證 access
+  // token／好友狀態，不信任前端自報），不強制登入、失敗一律 fail-open，
+  // 絕不阻擋點餐／宅配下單。
+  //
+  // 安全：liff.getAccessToken() 的原始值只在這個函式的區域變數存活，
+  // request 送出後立即失去所有參照（不寫入 sessionStorage／localStorage／
+  // console／analytics／DB／CRM Timeline）。
+  //
+  // H1.4.10 BACKEND-RECONCILIATION（真機 CASE A 根因修正）：per-store
+  // in-flight dedupe——entry bootstrap、focus/pageshow/visibilitychange
+  // resume、checkout required gate 等多個呼叫點都可能在短時間內各自呼叫這
+  // 支函式，這裡確保同一個 storeId 同時最多只有一個真正在飛的請求，其餘
+  // 呼叫共用同一個 Promise（見需求文件十三：不要新增輪詢風暴）。
+  const _historicalSyncInFlight = {};
+  function triggerHistoricalFriendSync(storeId) {
+    if (_historicalSyncInFlight[storeId]) return _historicalSyncInFlight[storeId];
+    const p = (async () => {
+      try {
+        return await _triggerHistoricalFriendSyncInner(storeId);
+      } finally {
+        delete _historicalSyncInFlight[storeId];
+      }
+    })();
+    _historicalSyncInFlight[storeId] = p;
+    return p;
+  }
+
+  async function _triggerHistoricalFriendSyncInner(storeId) {
+    try {
+      if (!isLiffAvailable(storeId)) return { success: false, reason: 'liff_not_ready' };
+      if (typeof global.liff.isLoggedIn !== 'function' || !global.liff.isLoggedIn()) {
+        return { success: false, reason: 'not_logged_in' };
+      }
+      // H1.4.10 BACKEND-RECONCILIATION（真機 CASE A 根因修正）：原本這裡是
+      // `if (knownFriendStatus(storeId) === 'friend') return {success:true,
+      // friend_verified:true, source:'client_cache'};`——純本地快取
+      // short-circuit。問題：member_session 是簽章過的 token，簽章本身可能
+      // 仍在有效期內，但對應的 backend line_members row 可能已經被刪除（例如
+      // 後台清過會員資料、或資料庫重建）。這種情況下本地快取仍然是
+      // friend=true，卻完全不代表 backend 現在真的認得這個人，於是這支
+      // repair 函式被永遠跳過，POS 永遠不會補建會員（真機回報的 CASE A）。
+      //
+      // 修正原則：local friend cache 只能是 UX hint，不能決定「backend
+      // repair 不需要執行」。改成：如果手上有 member_session，先用便宜的
+      // 唯讀 /friend-state 查一次「backend 現在真正的狀態」；只有 backend
+      // 明確回報 member_exists=true 且 is_friend=true，才可以安全
+      // short-circuit、不打 LINE Platform API（省 quota、避免輪詢風暴）。
+      // backend 回報 member_exists=false（或查詢失敗／沒有 session）時，
+      // 一律繼續往下執行真正的 authoritative LINE Platform 驗證＋補建
+      // ——這一段完全沒有改動既有 security architecture：frontend 依然只
+      // 提供 access token，是否真的 friend=true／要不要補建 member，仍然
+      // 100% 由 backend 向 LINE Platform 驗證後決定（見下方 fetch）。
+      let session = null;
+      try { session = getMemberSession(storeId); } catch (e) { session = null; }
+      if (session && session.member_session) {
+        try {
+          const backendState = await _fetchBackendFriendState(storeId, session.member_session);
+          if (backendState && backendState.success && backendState.member_exists === true && backendState.is_friend === true) {
+            return { success: true, friend_verified: true, source: 'backend_current' };
+          }
+        } catch (e) { /* 查詢失敗不阻擋，繼續往下走 authoritative 驗證，維持既有 fail-open 精神 */ }
+      }
+
+      let accessToken;
+      try { accessToken = global.liff.getAccessToken(); } catch (e) { accessToken = null; }
+      if (!accessToken) return { success: false, reason: 'no_access_token' };
+
+      const res = await fetch('/api/line-member/authoritative-friend-sync?store_id=' + encodeURIComponent(storeId), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userAccessToken: accessToken }),
+      });
+      const json = await res.json().catch(() => ({ success: false, reason: 'parse_error' }));
+      // accessToken 變數在這行之後不再被使用；函式結束即被 GC，不做任何額外保存。
+      return json;
+    } catch (e) {
+      // Fail-open：LINE API / 網路例外絕不可影響下單流程，只是不建立 historical friend。
+      return { success: false, reason: 'exception' };
+    }
+  }
+
+  // ══════════════════════════════════════════════════════════════════
+  // H1.4.10 hotfix30-FRIEND-SECRET-UX（Friend Guide race condition 修正）
+  //
+  // 根因：maybeShowFriendEntryGuide()／maybeShowFriendCheckoutGuide() 原本
+  // 只靠 knownFriendStatus() 判斷是否已是好友，而 knownFriendStatus() 只讀
+  // 本地 member_session 快取——這份快取只有在真的跑過一次 verifyWithBackend
+  // （登入／被動辨識／重新確認）後才會寫入，且 24 小時後會過期。friend_entry／
+  // friend_checkout 本身是「免登入」模式，很多情況下（尚未 auto_identify、
+  // session 已過期、或這是全新的 LIFF session）根本沒有機會建立這份快取，
+  // 於是即使 LINE Follow Webhook 早已把後端 friend 狀態更新成 true，前端
+  // 判斷用的 knownFriendStatus() 仍然是 'unknown'，導致 Guide 反覆出現。
+  //
+  // 修正：新增「可信任狀態」解析／回寫單一入口，優先順序：
+  //   1. backend verified member_session（knownFriendStatus() 已經是 true——
+  //      這份 session 本身可能來自任何一次真正打過 /api/line-member/verify
+  //      的流程：登入／被動辨識／重新確認）
+  //   2. LIFF 本身可用時的 trusted friendship refresh（liff.getFriendship()，
+  //      直接呼叫 LINE 官方 API，不需要完整 login/verify 往返，也不算「第二套
+  //      member DB」——沒有另外落地儲存，只是即時判斷用）
+  // 任何一個回傳 true，就視為 friend，並讓已經開著的 Guide 立即關閉／這個
+  // session 內不再顯示（reconcileFriendGuide）。查不到 true 時一律維持既有
+  // fail-open：false → 允許顯示 Guide；unknown → 同樣允許顯示 Guide（不阻擋
+  // 下單，也不假裝已確認）。
+  //
+  // Reality note（誠實揭露技術邊界，避免誤導）：LINE Follow Webhook 更新的
+  // 是「backend 這邊的 member state」（見 routes/line-webhook.js），本輪
+  // refreshAuthoritativeFriendState() 完全不呼叫 backend、不打
+  // /api/line-member/verify，只使用（1）既有的 backend-verified
+  // member_session，或（2）LIFF SDK 自己的 getFriendship()。兩者最終認定的
+  // 好友關係會是同一個 LINE Platform 事實，但技術路徑不同——如果 LIFF
+  // getFriendship() 不可用（例如非 LINE App 內建瀏覽器）且 local session
+  // 恰好是 stale/absent，本輪不宣稱前端能主動查回 backend 因 Follow
+  // Webhook 才更新的最新 member state；這種情況下維持既有 fail-open（顯示
+  // Guide，不阻擋下單），不是誤判為好友，也不是掛住流程。若未來真的需要
+  // 「前端主動查一次 backend 最新 friend 狀態、且不觸發 liff.login()」，
+  // 現成可用的路徑是既有的 _passiveVerifyWithBackend()（本來就是為了不
+  // 強迫登入而設計），但它目前的 analytics.gate_stage 固定寫死
+  // 'liff_auto_identify'，直接借用會讓 backend 的 Auto Identify 分析語意
+  // 被污染（friend_entry/checkout 觸發的 refresh 會被誤記成 Auto Identify
+  // 事件）。這屬於需要小幅 backend 調整（例如讓 gate_stage 可由呼叫端傳入）
+  // 才能乾淨支援的後續工作，本輪未實作，也未擅自擴大 scope 新增第二套
+  // API／資料庫。
+  // ══════════════════════════════════════════════════════════════════
+
+  // B4：單一邏輯——任何「可信」狀態更新後都呼叫這裡，讓 modal open/close
+  // 狀態與 member 狀態保持一致，不讓兩者各自獨立判斷。memberState 可以是
+  // 布林值（已經確定 true）或後端/verify 回應物件（內部用
+  // normalizeServerFriendStatus() 判斷）。
+  function reconcileFriendGuide(storeId, memberState) {
+    try {
+      const isFriend = memberState === true ? true : normalizeServerFriendStatus(memberState) === true;
+      if (!isFriend) return;
+      if (friendGuideEl) closeFriendGuideModal();
+      // 已確認為好友：這個 session 內 friend_entry／friend_checkout 兩種
+      // Guide 都不應該再出現（即使某一種原本還沒被評估過）。
+      if (storeId) {
+        markFriendGuideSeen(storeId, 'friend_entry');
+        markFriendGuideSeen(storeId, 'friend_checkout');
+      }
+    } catch (e) { /* reconcile 失敗絕不可拋出例外影響其他流程 */ }
+  }
+
+  // B2/B3：可信任好友狀態的「主動 refresh」。這是獨立、async 的 internal
+  // helper，刻意不是 maybeShowFriendEntryGuide()／maybeShowFriendCheckoutGuide()
+  // 本身的一部分——那兩個 Guide 函式維持既有同步 public API 契約（呼叫端遍布
+  // line-order.html／line-shipping.html 的同步 click handler openCheckoutStep()，
+  // 且既有 Phase 2 T4 明確驗證同步回傳，見 CHANGELOG 說明），不得因為這次
+  // race condition 修正而改變。
+  //
+  // 呼叫方式：
+  //   - async bootstrap（_initLineMemberGateFromShopData 等）：await 這支函式
+  //     完成後，再呼叫同步的 maybeShowFriendEntryGuide()／…CheckoutGuide()，
+  //     讓 Guide 評估當下就拿得到最新狀態（正常路徑，不會有 race）。
+  //   - 同步的 openCheckoutStep() click handler：無法 await，改成
+  //     「fire-and-forget＋.catch(()=>{})」，在呼叫同步 Guide 函式之後才觸發；
+  //     若稍後才確認 friend=true，交由 reconcileFriendGuide() 把剛顯示的
+  //     Guide 關閉（不阻擋 checkout、不重複送 guide_view、不會有 unhandled
+  //     rejection）。
+  //
+  // ══════════════════════════════════════════════════════════════════
+  // H1.4.10 hotfix30-B5-R5.4-FRIEND-LIVE（TASK 2：Backend authoritative
+  // refresh）—— 呼叫 POST /api/line-member/friend-state，用既有（已驗證
+  // 過身份的）member_session 直接重新讀一次 DB 目前的 is_friend，完全不
+  // 呼叫 LINE API、不觸發 liff.login()、不建立/更新會員資料、不送出任何
+  // analytics／GA4/Meta 事件（見 routes/line-member.js 對應端點註解、
+  // 需求文件 TASK 3）。沒有 member_session 時直接回傳 null（沒有可信身份
+  // 可以查詢，不新增任何未驗證來源）。
+  // ══════════════════════════════════════════════════════════════════
+  async function _fetchBackendFriendState(storeId, memberSessionToken) {
+    if (!memberSessionToken) return null;
+    try {
+      const res = await fetch('/api/line-member/friend-state?store_id=' + encodeURIComponent(storeId), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ member_session: memberSessionToken }),
+      });
+      return await res.json();
+    } catch (e) {
+      return null;
+    }
+  }
+
+  // 把 backend 剛查回的最新 is_friend 寫回本地快取，讓同一個 session 內
+  // 之後的 knownFriendStatus() 判斷立即拿到最新值，不用等下一次完整
+  // verify（登入／被動辨識）才會更新這份快取。只更新既有快取內容，不建立
+  // 新的 member_session（沒有 session 就代表沒有可信身份，不能無中生有）。
+  function _updateCachedFriendStatus(storeId, isFriend, lastCheckAt) {
+    try {
+      const raw = localStorage.getItem(sessionKey(storeId));
+      if (!raw) return;
+      const data = JSON.parse(raw);
+      if (!data) return;
+      data.is_friend = isFriend;
+      if (lastCheckAt) data.last_friend_check_at = lastCheckAt;
+      localStorage.setItem(sessionKey(storeId), JSON.stringify(data));
+    } catch (e) { /* 本地快取更新失敗不可影響流程 */ }
+  }
+
+  // TASK 5／FRIEND-LIVE-5：backend 已驗證的 friend_status=false，但這次
+  // liff.getFriendship() 回報 true 時，只留稽核紀錄（line_friend_events／
+  // line_member_history），絕不藉此直接把 is_friend 改成 true——那必須仍然
+  // 只能由 Follow/Unfollow Webhook 或後端自己呼叫 LINE API 驗證後才能變更
+  // （見 routes/line-member.js POST /friend-conflict、utils/lineFriendSync.js
+  // 的 friendship_conflict_detected 事件類型）。best-effort，失敗不阻擋流程。
+  async function _reportFriendStateConflict(storeId, memberSessionToken) {
+    if (!memberSessionToken) return;
+    try {
+      await fetch('/api/line-member/friend-conflict?store_id=' + encodeURIComponent(storeId), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ member_session: memberSessionToken, client_signal: 'liff_getFriendship_true' }),
+      });
+    } catch (e) { /* 稽核紀錄失敗不可阻擋流程 */ }
+  }
+
+  // 回傳 'friend' / 'non_friend' / 'unknown'。絕不拋出例外、絕不呼叫
+  // liff.login()、絕不阻擋任何下單流程。
+  //
+  // TASK 5 precedence（不得顛倒）：
+  //   1. Backend refreshed member.friend === true         → 'friend'（NO GUIDE）
+  //   2. 否則 LIFF getFriendship().friendFlag === true     → 'friend'（NO GUIDE，並 reconcile）
+  //   3. 兩者都無法確認                                     → 依既有 friend_entry／
+  //      friend_checkout 規則顯示 Guide（'non_friend' 或 'unknown'）
+  // 禁止：任何 local unknown 覆蓋已確認的 backend true。
+  async function refreshAuthoritativeFriendState(storeId) {
+    let session = null;
+    let sessionFriend = null;
+    try {
+      session = getMemberSession(storeId);
+      sessionFriend = session ? normalizeServerFriendStatus(session) : null;
+    } catch (e) { session = null; sessionFriend = null; }
+
+    // H1.4.10 BACKEND-RECONCILIATION：backend 明確回報 member_exists===false
+    // 時的旗標——即使本地 session 快取（member_session 簽章可能仍有效，但
+    // 對應的 backend line_members row 已經被刪除）宣稱 is_friend=true，也
+    // 不能讓下面的 `sessionFriend === true` fast path 直接 return 'friend'
+    // （見需求文件 Section 2：「backend member missing + local sessionFriend
+    // =true → 不得直接 return friend」）。注意：只有 backend 明確回報
+    // member_exists===false 時才會設這個旗標；backend 回應缺少這個欄位
+    // （例如較舊的 mock／未升級的呼叫端測試）或查詢失敗時，member_exists
+    // 是 undefined（不是 false），這裡刻意用嚴格比較 === false，行為
+    // 完全向下相容既有呼叫端。
+    let backendMemberMissing = false;
+
+    // Step 1：Backend authoritative refresh（TASK 2）。即使本地快取目前是
+    // unknown／stale，只要 backend DB 目前已經是 true，一律優先採用（TASK 5
+    // 禁止清單第一條）。
+    if (session && session.member_session) {
+      try {
+        const backendState = await _fetchBackendFriendState(storeId, session.member_session);
+        if (backendState && backendState.success) {
+          if (backendState.member_exists === false) {
+            backendMemberMissing = true;
+          } else {
+            if (backendState.is_friend === true) {
+              _updateCachedFriendStatus(storeId, true, backendState.last_friend_check_at);
+              reconcileFriendGuide(storeId, true);
+              return 'friend';
+            }
+            if (backendState.is_friend === false) {
+              _updateCachedFriendStatus(storeId, false, backendState.last_friend_check_at);
+              sessionFriend = false;
+            }
+          }
+        }
+      } catch (e) { /* 不可阻擋流程，維持既有 fail-open */ }
+    }
+
+    if (!backendMemberMissing && sessionFriend === true) { reconcileFriendGuide(storeId, true); return 'friend'; }
+
+    // Step 2：LIFF 本身的 trusted friendship refresh（既有行為，維持不變）。
+    try {
+      if (global.liff && typeof global.liff.isLoggedIn === 'function' && global.liff.isLoggedIn()) {
+        const flag = await getClientFriendFlag();
+        if (flag === true) {
+          // FRIEND-LIVE-5：backend 剛確認過 false，但這次 client 端說 true——
+          // 只做 UX 層 suppress + 留稽核紀錄，不動安全欄位。
+          if (sessionFriend === false) {
+            try { await _reportFriendStateConflict(storeId, session && session.member_session); } catch (e) {}
+          }
+          if (backendMemberMissing) {
+            // LIFF 端確認目前確實是好友，但 backend member row 不存在——
+            // 觸發既有 Historical authoritative repair（fire-and-forget，
+            // 不阻擋這次 UX 判斷；triggerHistoricalFriendSync() 內部本身有
+            // per-store in-flight dedupe，不會造成重複請求），讓 backend
+            // member 補建，之後 /friend-state 才會看到 member_exists=true。
+            try {
+              const _p = triggerHistoricalFriendSync(storeId);
+              if (_p && typeof _p.catch === 'function') _p.catch(() => {});
+            } catch (e) {}
+          }
+          reconcileFriendGuide(storeId, true);
+          return 'friend';
+        }
+      }
+    } catch (e) { /* 不可阻擋流程，維持既有 fail-open */ }
+
+    if (backendMemberMissing) {
+      // 這裡走到代表：backend 明確回報 member 不存在，且上面 Step 2 也沒能
+      // 在這次呼叫裡確認 LIFF trusted friendship（例如非 LIFF 環境／未登入／
+      // 目前查到的 friendFlag 不是 true）。仍然背景嘗試一次 repair（同樣
+      // fire-and-forget、共用 in-flight dedupe），不阻擋這次回傳；回傳
+      // 'unknown' 而不是沿用可能過期的 sessionFriend，避免任何呼叫端把這次
+      // 結果誤當成「backend 目前確認是好友」。
+      try {
+        const _p = triggerHistoricalFriendSync(storeId);
+        if (_p && typeof _p.catch === 'function') _p.catch(() => {});
+      } catch (e) {}
+      return 'unknown';
+    }
+    return sessionFriend === false ? 'non_friend' : 'unknown';
+  }
+
+  // metadata 白名單（需求文件十三），與 routes/analytics.js 的
+  // sanitizeFriendGuideMetadata() 兩端各自驗證一次（defense in depth）。
+  function _buildFriendGuideMetadata(storeId, gateMode, ids, extra) {
+    const meta = {
+      gate_mode: gateMode,
+      page_type: (ids && ids.order_mode) || '',
+      checkout_stage: (ids && ids.checkout_stage) || '',
+      has_member_session: !!getMemberSession(storeId),
+      known_friend_status: knownFriendStatus(storeId),
+    };
+    if (extra && extra.skip_reason) meta.skip_reason = extra.skip_reason;
+    return meta;
+  }
+  function _emitFriendGuideEvent(onEvent, eventName, storeId, gateMode, ids, extra) {
+    try { onEvent && onEvent(eventName, { metadata: _buildFriendGuideMetadata(storeId, gateMode, ids, extra) }); }
+    catch (e) { /* Analytics 失敗絕不可阻擋下單流程 */ }
+  }
+
+  // 只打開加好友連結，不呼叫 liff.requestFriendship()（那支 API 需要使用者
+  // 已透過 LIFF 登入，friend_entry／friend_checkout 明確定義為「免登入」，
+  // 不應該有任何隱性登入要求）。沿用既有 config.add_friend_url 這個唯一
+  // Single Source of Truth（由頁面的 _buildLineMemberGateConfig() 依
+  // add_friend_url || line_add_friend_url || line_member_add_friend_url
+  // 既有優先順序解析好），不新增第三個網址設定。
+  function openFriendGuideLink(config) {
+    const url = config && config.add_friend_url;
+    if (!url) return { opened: false, reason: 'no_url' };
+    try {
+      if (global.liff && typeof global.liff.isInClient === 'function' && global.liff.isInClient() && typeof global.liff.openWindow === 'function') {
+        global.liff.openWindow({ url, external: true });
+      } else {
+        global.window.open(url, '_blank');
+      }
+      return { opened: true };
+    } catch (e) {
+      try { global.window.open(url, '_blank'); return { opened: true }; } catch (e2) { return { opened: false, reason: 'open_failed' }; }
+    }
+  }
+
+  // 共用 Modal 渲染。手機安全：max-height + overflow:auto 避免超出
+  // viewport；padding 使用 env(safe-area-inset-*) fallback；深色/淺色沿用
+  // 既有 Gate 同一套白底卡片風格（與點餐頁既有 Modal 視覺一致）；不鎖
+  // body scroll（與既有 showMemberGate()/showFriendRequiredGate() 行為一致，
+  // 不引入新的 scroll-lock 風險）。
+  function _renderFriendGuideModal({ title, description, primaryText, secondaryText }) {
+    closeFriendGuideModal();
+    friendGuideEl = document.createElement('div');
+    friendGuideEl.id = 'lineFriendGuideModal';
+    friendGuideEl.style.cssText = `position:fixed;inset:0;z-index:99998;background:rgba(0,0,0,.5);
+      display:flex;align-items:flex-end;justify-content:center;
+      padding:16px;padding-bottom:calc(16px + env(safe-area-inset-bottom, 0px));`;
+    friendGuideEl.innerHTML = `
+      <div style="background:#fff;border-radius:16px;max-width:400px;width:100%;
+          max-height:calc(100vh - 32px);overflow:auto;padding:20px;text-align:center;
+          font-family:inherit;box-shadow:0 8px 30px rgba(0,0,0,.2)" role="dialog" aria-modal="true">
+        <button id="lfgCloseBtn" aria-label="關閉" style="position:absolute;margin-top:-12px;margin-left:calc(100% - 44px);
+            width:32px;height:32px;border:0;background:transparent;color:#999;font-size:20px;cursor:pointer">✕</button>
+        <div style="font-size:36px;line-height:1;margin-bottom:8px">💬</div>
+        <h3 style="margin:0 0 8px;font-size:17px">${escapeHtml(title)}</h3>
+        <p style="margin:0 0 16px;color:#666;font-size:14px;white-space:pre-line">${escapeHtml(description)}</p>
+        <button id="lfgPrimaryBtn" style="width:100%;padding:12px;border:0;border-radius:10px;background:#06C755;color:#fff;font-size:15px;font-weight:600;margin-bottom:8px;cursor:pointer">${escapeHtml(primaryText)}</button>
+        <button id="lfgSecondaryBtn" style="width:100%;padding:10px;border:0;background:transparent;color:#999;font-size:13px;cursor:pointer">${escapeHtml(secondaryText)}</button>
+      </div>`;
+    document.body.appendChild(friendGuideEl);
+    return friendGuideEl;
+  }
+
+  // 需求文件八：Friend Mode 已開啟，但沒有有效加好友網址時的安全 fallback。
+  // 只顯示提示 + 一顆「繼續」按鈕，不報錯、不顯示空白按鈕、不阻擋 checkout、
+  // 不自動跳 LINE Login。
+  function _renderFriendGuideMissingUrlModal() {
+    closeFriendGuideModal();
+    friendGuideEl = document.createElement('div');
+    friendGuideEl.id = 'lineFriendGuideModal';
+    friendGuideEl.style.cssText = `position:fixed;inset:0;z-index:99998;background:rgba(0,0,0,.5);
+      display:flex;align-items:flex-end;justify-content:center;
+      padding:16px;padding-bottom:calc(16px + env(safe-area-inset-bottom, 0px));`;
+    friendGuideEl.innerHTML = `
+      <div style="background:#fff;border-radius:16px;max-width:400px;width:100%;
+          max-height:calc(100vh - 32px);overflow:auto;padding:20px;text-align:center;
+          font-family:inherit;box-shadow:0 8px 30px rgba(0,0,0,.2)" role="dialog" aria-modal="true">
+        <p style="margin:0 0 16px;color:#666;font-size:14px">尚未設定官方 LINE 加好友網址，您仍可繼續下單。</p>
+        <button id="lfgContinueBtn" style="width:100%;padding:12px;border:0;border-radius:10px;background:#06C755;color:#fff;font-size:15px;font-weight:600;cursor:pointer">繼續</button>
+      </div>`;
+    document.body.appendChild(friendGuideEl);
+    return friendGuideEl;
+  }
+
+  function _showMissingUrlFallback(storeId, gateMode, ids, onEvent) {
+    _renderFriendGuideMissingUrlModal();
+    _emitFriendGuideEvent(onEvent, 'line_friend_guide_view', storeId, gateMode, ids);
+    const btn = document.getElementById('lfgContinueBtn');
+    if (btn) btn.addEventListener('click', () => {
+      _emitFriendGuideEvent(onEvent, 'line_friend_guide_skipped', storeId, gateMode, ids, { skip_reason: gateMode === 'friend_checkout' ? 'continue_checkout' : 'browse' });
+      closeFriendGuideModal();
+    });
+  }
+
+  // friend_entry：進站引導。非阻塞——顯示與否、使用者選擇什麼，完全不影響
+  // 點餐／加入購物車／checkout_click／送單（需求文件四）。
+  //
+  // 維持同步 public API（不 async／不回傳 Promise）——production call site
+  // （line-order.html／line-shipping.html 的 openCheckoutStep() 是同步 click
+  // handler，不能安全 await）與既有 Phase 2 T4 都明確要求同步回傳。真正需要
+  // async 的「trusted friendship refresh」在呼叫端另外用 refreshAuthoritativeFriendState()
+  // 處理（bootstrap 階段 await；checkout click handler fire-and-forget +
+  // reconcileFriendGuide 事後修正），這裡只讀取當下已經 resolve 好的同步狀態。
+  function maybeShowFriendEntryGuide(storeId, config, ids, onEvent) {
+    if (!config || !config.gate_enabled || config.gate_mode !== 'friend_entry') return { shown: false, reason: 'mode_mismatch' };
+    if (hasSeenFriendGuide(storeId, 'friend_entry')) return { shown: false, reason: 'already_seen' };
+    // Case B：已可信確認是好友（backend verified member_session），可以選擇
+    // 不再顯示（需求文件十）。呼叫端若想在評估「之前」就把 unknown 更新成
+    // true，應先 await refreshAuthoritativeFriendState()，那支函式成功時會
+    // 自己呼叫 reconcileFriendGuide() 把 hasSeenFriendGuide 標記為已看過，
+    // 所以即使這裡才第一次呼叫，也不會誤顯示。
+    if (knownFriendStatus(storeId) === 'friend') {
+      markFriendGuideSeen(storeId, 'friend_entry');
+      return { shown: false, reason: 'already_friend' };
+    }
+    markFriendGuideSeen(storeId, 'friend_entry');
+    if (!config.add_friend_url) {
+      _showMissingUrlFallback(storeId, 'friend_entry', ids, onEvent);
+      return { shown: true, missingUrl: true };
+    }
+    _renderFriendGuideModal({
+      title: '加入官方 LINE',
+      description: '加入後可接收訂單通知、優惠與購物車找回。\n您也可以先逛逛，不影響本次下單。',
+      primaryText: '加入官方 LINE',
+      secondaryText: '先逛逛',
+    });
+    _emitFriendGuideEvent(onEvent, 'line_friend_guide_view', storeId, 'friend_entry', ids);
+    const primaryBtn = document.getElementById('lfgPrimaryBtn');
+    const secondaryBtn = document.getElementById('lfgSecondaryBtn');
+    const closeBtn = document.getElementById('lfgCloseBtn');
+    if (primaryBtn) primaryBtn.addEventListener('click', () => {
+      // B5：點擊只代表「被導去加好友頁」，不代表 friend=true（需求文件七
+      // 禁止清單第一條）。這裡只標記「等待從外部加好友頁返回」，交由既有
+      // visibilitychange/pageshow/focus（attemptAutoFriendshipResume，已有
+      // debounce + in-flight guard）返回時做真正的 trusted refresh。
+      markAwaitingFriendshipReturn();
+      openFriendGuideLink(config);
+      _emitFriendGuideEvent(onEvent, 'line_friend_link_clicked', storeId, 'friend_entry', ids);
+      closeFriendGuideModal();
+    });
+    if (secondaryBtn) secondaryBtn.addEventListener('click', () => {
+      _emitFriendGuideEvent(onEvent, 'line_friend_guide_skipped', storeId, 'friend_entry', ids, { skip_reason: 'browse' });
+      closeFriendGuideModal();
+    });
+    if (closeBtn) closeBtn.addEventListener('click', () => {
+      _emitFriendGuideEvent(onEvent, 'line_friend_guide_skipped', storeId, 'friend_entry', ids, { skip_reason: 'close' });
+      closeFriendGuideModal();
+    });
+    return { shown: true };
+  }
+
+  // friend_checkout：只能在真正的 checkout_click 已經成立、畫面已經切換到
+  // 結帳頁「之後」呼叫（呼叫端負責這個時序，見 line-order.html／
+  // line-shipping.html 的 openCheckoutStep() 真實按鈕 handler）。這裡本身
+  // 不重新判斷是否為真實點擊，也絕不送出／影響 checkout_click 本身。
+  //
+  // 同 maybeShowFriendEntryGuide：維持同步 public API（不 async），呼叫端
+  // openCheckoutStep() 本身是同步 click handler，不能安全 await——真正的
+  // async trusted refresh 由呼叫端另外用 refreshAuthoritativeFriendState()
+  // fire-and-forget 觸發，稍後靠 reconcileFriendGuide() 修正。
+  function maybeShowFriendCheckoutGuide(storeId, config, ids, onEvent) {
+    if (!config || !config.gate_enabled || config.gate_mode !== 'friend_checkout') return { shown: false, reason: 'mode_mismatch' };
+    if (hasSeenFriendGuide(storeId, 'friend_checkout')) return { shown: false, reason: 'already_seen' };
+    // Case C：LIFF 內已確認是好友 → 直接 checkout，不顯示引導。
+    if (knownFriendStatus(storeId) === 'friend') {
+      markFriendGuideSeen(storeId, 'friend_checkout');
+      return { shown: false, reason: 'already_friend' };
+    }
+    markFriendGuideSeen(storeId, 'friend_checkout');
+    const checkoutIds = { ...(ids || {}), checkout_stage: 'checkout' };
+    if (!config.add_friend_url) {
+      _showMissingUrlFallback(storeId, 'friend_checkout', checkoutIds, onEvent);
+      return { shown: true, missingUrl: true };
+    }
+    _renderFriendGuideModal({
+      title: '加入官方 LINE',
+      description: '加入後可接收訂單通知、優惠與購物車找回。\n您也可以直接繼續結帳，不影響本次下單。',
+      primaryText: '加入官方 LINE',
+      secondaryText: '繼續結帳',
+    });
+    _emitFriendGuideEvent(onEvent, 'line_friend_guide_view', storeId, 'friend_checkout', checkoutIds);
+    const primaryBtn = document.getElementById('lfgPrimaryBtn');
+    const secondaryBtn = document.getElementById('lfgSecondaryBtn');
+    const closeBtn = document.getElementById('lfgCloseBtn');
+    // 需求文件六：按「加入官方 LINE」只開啟連結、保留購物車與結帳狀態，
+    // 絕不要求「確認已加入」才放行——這裡完成後同樣直接關閉 Modal，不阻擋。
+    if (primaryBtn) primaryBtn.addEventListener('click', () => {
+      // B5：同 friend_entry，點擊不代表 friend=true，只標記等待返回時
+      // 用既有 debounce/in-flight guard 的 attemptAutoFriendshipResume 做
+      // 真正的 trusted refresh。
+      markAwaitingFriendshipReturn();
+      openFriendGuideLink(config);
+      _emitFriendGuideEvent(onEvent, 'line_friend_link_clicked', storeId, 'friend_checkout', checkoutIds);
+      closeFriendGuideModal();
+    });
+    if (secondaryBtn) secondaryBtn.addEventListener('click', () => {
+      _emitFriendGuideEvent(onEvent, 'line_friend_guide_skipped', storeId, 'friend_checkout', checkoutIds, { skip_reason: 'continue_checkout' });
+      closeFriendGuideModal();
+    });
+    if (closeBtn) closeBtn.addEventListener('click', () => {
+      _emitFriendGuideEvent(onEvent, 'line_friend_guide_skipped', storeId, 'friend_checkout', checkoutIds, { skip_reason: 'close' });
+      closeFriendGuideModal();
+    });
+    return { shown: true };
   }
 
   // ══════════════════════════════════════════════════════════════════
@@ -1933,7 +2774,10 @@
   async function attemptAutoFriendshipResume() {
     if (document.visibilityState && document.visibilityState !== 'visible') return;
     const gate = _activeFriendGate;
-    if (!gate && !isAwaitingFriendshipReturn()) return;
+    // B5：friend_entry／friend_checkout 的柔性 Guide 開著時，返回前景也要
+    // 一併嘗試 refresh（不只是硬性 Gate），才能在「使用者按了加入官方 LINE
+    // 之後切回來」時即時 reconcile，而不必等下一次頁面重新載入。
+    if (!gate && !friendGuideEl && !isAwaitingFriendshipReturn()) return;
     clearTimeout(_friendshipResumeTimer);
     _friendshipResumeTimer = setTimeout(async () => {
       if (_friendshipResumeInFlight) return;
@@ -2124,6 +2968,274 @@
     } catch (e) { /* status display is best-effort only */ }
   }
 
+  // ══════════════════════════════════════════════════════════════════
+  // H1.4.10 REQUIRED LINE FRIEND GATE — friend_entry_required／
+  // friend_checkout_required（本輪新增，見 zip 需求文件「H1.4.10｜REQUIRED
+  // LINE FRIEND GATE」）。
+  //
+  // 與既有兩組 Gate 的關係／差異：
+  //   - 與 friend_entry／friend_checkout（柔性引導）共用：knownFriendStatus()、
+  //     triggerHistoricalFriendSync()、refreshAuthoritativeFriendState()、
+  //     openFriendGuideLink()、markAwaitingFriendshipReturn()——同一套好友
+  //     狀態判斷與「開連結」邏輯，不重寫第二套。
+  //   - 與 checkout／entry（強制 LINE 登入 Gate，showFriendRequiredGate／
+  //     ensureFriendRequirement）不同：這裡完全不呼叫 liff.login()、不要求
+  //     member_session，只要求「backend authoritative friend=true」。
+  //
+  // 解鎖條件唯一：只有 knownFriendStatus()==='friend'（來自 backend 已驗證
+  // 的狀態，非 client 自報）才會 resolve({ok:true})。點擊「加入官方 LINE」
+  // 本身絕不視為放行條件（見 _showRequiredFriendModal 內的按鈕 handler，
+  // 只負責開連結＋標記等待返回，不直接 resolve）。
+  //
+  // allow_skip 對這兩個 mode 完全無效——這裡的 Modal 從頭到尾不渲染任何
+  // 「略過」按鈕，呼叫端（line-order.html／line-shipping.html）也不會傳入
+  // allow_skip，物理上不存在可以略過的路徑。
+  // ══════════════════════════════════════════════════════════════════
+  let _activeRequiredFriendGate = null; // { storeId, config, mode, ids, onEvent, resolve, external }
+  let requiredFriendGateEl = null;
+
+  function closeRequiredFriendGate() {
+    if (requiredFriendGateEl && requiredFriendGateEl.parentNode) requiredFriendGateEl.parentNode.removeChild(requiredFriendGateEl);
+    requiredFriendGateEl = null;
+  }
+  function _setRequiredGateStatus(text) {
+    const el = document.getElementById('lrfgStatus');
+    if (el) el.textContent = text || '';
+  }
+
+  // 不可略過 Modal：刻意不渲染任何關閉按鈕／不綁定背景點擊關閉／不監聽 ESC。
+  // 唯一可能的第二顆按鈕是「返回購物車」（僅 checkout 模式、且只是取消這次
+  // 進入 checkout，不等於放行 Gate——見呼叫端 wrappedResolve({ok:false,
+  // reason:'cancelled'})，購物車內容完全不受影響）。
+  function _renderRequiredFriendGateModal({ title, description, primaryText, showCancel, cancelText }) {
+    closeRequiredFriendGate();
+    requiredFriendGateEl = document.createElement('div');
+    requiredFriendGateEl.id = 'lineRequiredFriendGate';
+    requiredFriendGateEl.style.cssText = `position:fixed;inset:0;z-index:99999;background:rgba(0,0,0,.6);
+      display:flex;align-items:center;justify-content:center;padding:16px;`;
+    requiredFriendGateEl.innerHTML = `
+      <div style="background:#fff;border-radius:16px;max-width:360px;width:100%;
+          max-height:calc(100vh - 32px);overflow:auto;padding:24px;text-align:center;
+          font-family:inherit;box-shadow:0 8px 30px rgba(0,0,0,.2)" role="dialog" aria-modal="true">
+        <div style="font-size:40px;line-height:1;margin-bottom:8px">💬</div>
+        <h3 style="margin:0 0 8px;font-size:18px">${escapeHtml(title)}</h3>
+        <p style="margin:0 0 16px;color:#666;font-size:14px;white-space:pre-line">${escapeHtml(description)}</p>
+        <div id="lrfgStatus" style="font-size:13px;color:#888;margin-bottom:12px"></div>
+        <button id="lrfgAddFriendBtn" style="width:100%;padding:12px;border:0;border-radius:10px;background:#06C755;color:#fff;font-size:15px;font-weight:600;margin-bottom:8px;cursor:pointer">${escapeHtml(primaryText)}</button>
+        ${showCancel ? `<button id="lrfgCancelBtn" style="width:100%;padding:10px;border:0;background:transparent;color:#999;font-size:13px;cursor:pointer">${escapeHtml(cancelText || '返回購物車')}</button>` : ''}
+      </div>`;
+    document.body.appendChild(requiredFriendGateEl);
+    return requiredFriendGateEl;
+  }
+
+  // 外部一般瀏覽器（非 LIFF environment，例如直接用 Chrome 打開點餐連結）：
+  // 不可安全取得 authoritative friendship，也不能顯示一個永遠無法解鎖的
+  // Required Modal。改導去 store 設定的 LIFF URL；沒有設定 LIFF URL 時顯示
+  // 通用安全錯誤（不 expose 技術細節），同樣不建立假的 friend=true、不清 cart。
+  function _renderExternalBrowserRequiredModal(config, opts) {
+    closeRequiredFriendGate();
+    requiredFriendGateEl = document.createElement('div');
+    requiredFriendGateEl.id = 'lineRequiredFriendGate';
+    requiredFriendGateEl.style.cssText = `position:fixed;inset:0;z-index:99999;background:rgba(0,0,0,.6);
+      display:flex;align-items:center;justify-content:center;padding:16px;`;
+    const liffUrl = (config && config.liff_id) ? ('https://liff.line.me/' + config.liff_id) : '';
+    const body = liffUrl
+      ? `<button id="lrfgOpenLiffBtn" style="width:100%;padding:12px;border:0;border-radius:10px;background:#06C755;color:#fff;font-size:15px;font-weight:600;margin-bottom:8px;cursor:pointer">使用 LINE 開啟</button>`
+      : `<p style="margin:0 0 8px;color:#c00;font-size:13px">目前無法使用 LINE 好友驗證，請聯絡店家。</p>`;
+    requiredFriendGateEl.innerHTML = `
+      <div style="background:#fff;border-radius:16px;max-width:360px;width:100%;padding:24px;text-align:center;font-family:inherit">
+        <div style="font-size:40px;line-height:1;margin-bottom:8px">📱</div>
+        <h3 style="margin:0 0 8px;font-size:18px">請使用 LINE 開啟點餐</h3>
+        <p style="margin:0 0 16px;color:#666;font-size:14px">此模式需要透過 LINE App 驗證官方帳號好友身份。</p>
+        ${body}
+        ${opts && opts.showCancel ? `<button id="lrfgCancelBtn" style="width:100%;padding:10px;border:0;background:transparent;color:#999;font-size:13px;cursor:pointer;margin-top:4px">返回購物車</button>` : ''}
+      </div>`;
+    document.body.appendChild(requiredFriendGateEl);
+    const openBtn = document.getElementById('lrfgOpenLiffBtn');
+    if (openBtn) openBtn.addEventListener('click', () => { try { global.location.href = liffUrl; } catch (e) {} });
+    return requiredFriendGateEl;
+  }
+
+  // 是否處於「可以安全嘗試 authoritative friendship 驗證」的環境。純外部
+  // 一般瀏覽器（沒有 liff 物件，或 liff 已載入但既不在 LINE App 內、也沒有
+  // 既有登入態）視為不安全環境，走 external-browser fallback。
+  function _isSafeLiffEnvironmentForRequiredGate() {
+    try {
+      if (!global.liff) return false;
+      if (typeof global.liff.isInClient === 'function' && global.liff.isInClient()) return true;
+      if (typeof global.liff.isLoggedIn === 'function' && global.liff.isLoggedIn()) return true;
+      return false;
+    } catch (e) { return false; }
+  }
+
+  // 回傳 'friend' / 'non_friend' / 'unknown'。依序：
+  //   1) 本地已知 friend=true（不重打 API）
+  //   2) Historical Friend Sync（backend 向 LINE Platform 驗證，補齊「早就
+  //      是好友但 POS 沒 member」的情況，不需要重新加入／解除封鎖／重新登入）
+  //   3) refreshAuthoritativeFriendState（backend member_session current
+  //      friend=true ＞ LIFF trusted getFriendship() 訊號）
+  // 三步都查不到 true 時，區分「明確 false」與「無法確認（timeout/error）」，
+  // 讓 Required Gate 可以顯示不同文案，且絕不把 unknown 當成 non_friend 使用
+  // ——两者都保持 Gate，但 unknown 顯示「無法確認」而不是「請加入好友」。
+  async function _resolveRequiredFriendStatus(storeId) {
+    // H1.4.10 BACKEND-RECONCILIATION：移除原本 `if (knownFriendStatus(storeId)
+    // === 'friend') return 'friend';` 這行純本地快取 short-circuit——理由與
+    // triggerHistoricalFriendSync() 的修正完全相同（見該函式內註解）：
+    // member_session 簽章可能仍有效，但對應的 backend line_members row 可能
+    // 已經被刪除，local cache 只能是 UX hint，不能是 Required Gate 的
+    // security authority（見需求文件 Section 9）。一律先呼叫
+    // triggerHistoricalFriendSync()——它本身已經是「backend reality
+    // first」：真正 backend 確認 member_exists && is_friend=true 時才會
+    // 用便宜的唯讀查詢直接 short-circuit（不打 LINE API、不會造成輪詢風暴），
+    // 否則會繼續往下執行真正的 authoritative LINE Platform 驗證＋補建。
+    let histRes = null;
+    try { histRes = await triggerHistoricalFriendSync(storeId); } catch (e) {}
+    if (histRes && histRes.friend_verified === true) return 'friend';
+    try {
+      const state = await refreshAuthoritativeFriendState(storeId);
+      if (state === 'friend') return 'friend';
+      if (state === 'non_friend') return 'non_friend';
+      return 'unknown';
+    } catch (e) { return 'unknown'; }
+  }
+
+  function _showRequiredFriendModal(mode, storeId, config, ids, onEvent, opts, status) {
+    const isCheckout = mode === 'checkout';
+    const gateModeName = isCheckout ? 'friend_checkout_required' : 'friend_entry_required';
+    const description = isCheckout
+      ? '完成加入官方 LINE 後即可繼續結帳，\n並可接收訂單通知與購物車找回。'
+      : '加入官方 LINE 後即可使用 LINE 點餐，\n並可接收訂單通知、優惠與購物車找回。';
+    _renderRequiredFriendGateModal({
+      title: '加入官方 LINE',
+      description,
+      primaryText: '加入官方 LINE',
+      showCancel: isCheckout && !!(opts && opts.showCancel),
+      cancelText: '返回購物車',
+    });
+    if (status === 'unknown') _setRequiredGateStatus('目前無法確認 LINE 好友狀態，請點選下方按鈕重新確認。');
+    _emitFriendGuideEvent(onEvent, 'line_friend_guide_view', storeId, gateModeName, ids);
+    const addBtn = document.getElementById('lrfgAddFriendBtn');
+    const cancelBtn = document.getElementById('lrfgCancelBtn');
+    if (addBtn) addBtn.addEventListener('click', () => {
+      // B5 semantics（與柔性引導一致）：點擊只代表「被導去加好友頁」，絕不
+      // 直接 mark friend／關閉 Gate／放行——真正的解鎖只能靠下面
+      // attemptRequiredFriendGateResume()（從加好友頁返回時）重新驗證。
+      markAwaitingFriendshipReturn();
+      openFriendGuideLink(config);
+      _emitFriendGuideEvent(onEvent, 'line_friend_link_clicked', storeId, gateModeName, ids);
+    });
+    if (cancelBtn) cancelBtn.addEventListener('click', () => {
+      closeRequiredFriendGate();
+      const gate = _activeRequiredFriendGate;
+      if (gate) gate.resolve({ ok: false, reason: 'cancelled' });
+    });
+  }
+
+  // 核心：entry／checkout 共用同一套判斷＋Modal 邏輯，只差 mode 名稱與是否
+  // 顯示「返回購物車」。回傳 Promise，只有 friend=true 才會 resolve
+  // {ok:true}；使用者按「返回購物車」時 resolve {ok:false, reason:'cancelled'}
+  // （呼叫端據此判斷不要進入 checkout stage、不要送 checkout_click）。
+  function _requireFriendGateCore(mode, storeId, config, ids, onEvent, opts) {
+    return new Promise((resolve) => {
+      const wrappedResolve = (result) => { _activeRequiredFriendGate = null; resolve(result); };
+      (async () => {
+        // H1.4.10 BACKEND-RECONCILIATION：原本這裡是
+        // `if (knownFriendStatus(storeId) === 'friend') { wrappedResolve({ok:
+        // true}); return; }`——這是本輪修正裡最關鍵的一處，因為這是 Required
+        // Gate 真正的「放行」決策點。純本地快取（member_session 簽章可能仍
+        // 有效，但對應的 backend line_members row 可能已經被刪除）絕對不能
+        // 單獨決定 Required Gate 放行，否則就是允許「local cache 自報
+        // friend=true」繞過 Required Gate 的安全承諾（見需求文件 Section 9：
+        // 「Required Gate 最終放行需要可信 friend truth」）。
+        //
+        // 改成：一律先呼叫 _resolveRequiredFriendStatus()（本輪已修正為
+        // backend-reality-first：真正 backend 確認 member 存在且 friend=true
+        // 才會用便宜的唯讀查詢直接判定，否則會執行真正的 authoritative LINE
+        // Platform 驗證＋補建），只有這個權威結果是 'friend' 才放行。為了
+        // 保留既有「已知好友完全不該看到任何 Gate UI／不送 friend_prompt_shown
+        // 事件」的 UX 承諾，這裡把這次判定放在送出 friend_prompt_shown 事件
+        // 之前，判定通過就直接放行、不進入下面任何顯示 Modal 的分支。
+        const preStatus = await _resolveRequiredFriendStatus(storeId);
+        if (preStatus === 'friend') { wrappedResolve({ ok: true }); return; }
+        onEvent && onEvent('friend_prompt_shown');
+        if (!_isSafeLiffEnvironmentForRequiredGate()) {
+          _renderExternalBrowserRequiredModal(config, { showCancel: !!(opts && opts.showCancel) });
+          const cancelBtn = document.getElementById('lrfgCancelBtn');
+          if (cancelBtn) cancelBtn.addEventListener('click', () => { closeRequiredFriendGate(); wrappedResolve({ ok: false, reason: 'cancelled' }); });
+          _activeRequiredFriendGate = { storeId, config, mode, ids, onEvent, resolve: wrappedResolve, external: true };
+          return;
+        }
+        _activeRequiredFriendGate = { storeId, config, mode, ids, onEvent, resolve: wrappedResolve };
+        _showRequiredFriendModal(mode, storeId, config, ids, onEvent, opts, preStatus);
+      })();
+    });
+  }
+
+  // 進站要求加入官方 LINE（免登入・不可略過）。呼叫端（line-order.html／
+  // line-shipping.html bootstrap）沿用既有 requireMemberOnEntry() 的呼叫
+  // 慣例（fire-and-forget，不 await），視覺上 Modal 會阻擋整頁互動，直到
+  // resolve({ok:true})。
+  function requireFriendOnEntryNoLogin(storeId, config, ids, onEvent) {
+    return _requireFriendGateCore('entry', storeId, config, ids, onEvent, { showCancel: false });
+  }
+
+  // 結帳前要求加入官方 LINE（免登入・不可略過）。呼叫端必須在真正切換到
+  // checkout stage／送出 checkout_click「之前」呼叫並 await 這個 Promise，
+  // 只有 resolve({ok:true}) 才可以繼續（見 line-order.html／
+  // line-shipping.html 的 openCheckoutStep() 修改）。
+  function requireFriendBeforeCheckoutNoLogin(storeId, config, ids, onEvent) {
+    return _requireFriendGateCore('checkout', storeId, config, ids, onEvent, { showCancel: true });
+  }
+
+  // 從加好友頁／解除封鎖頁返回時的自動重新驗證。刻意獨立於既有
+  // attemptAutoFriendshipResume()（那支函式服務 login-based
+  // showFriendRequiredGate／柔性 Guide，走 recheckFriendship()＝
+  // verifyWithBackend()，需要 member_session／liff.login() 流程）——這裡的
+  // Required Gate 免登入，重新驗證必須改用 _resolveRequiredFriendStatus()
+  // （Historical Sync ＋ refreshAuthoritativeFriendState()），不能共用同一個
+  // 函式本體，但沿用同一組 pageshow/visibilitychange/focus 監聽器（見下方
+  // 註冊處），不建立第二組 lifecycle listener。
+  let _requiredFriendResumeTimer = null;
+  let _requiredFriendResumeInFlight = false;
+  async function attemptRequiredFriendGateResume() {
+    if (document.visibilityState && document.visibilityState !== 'visible') return;
+    const gate = _activeRequiredFriendGate;
+    if (!gate || gate.external) return; // external-browser fallback 沒有「返回」可偵測，維持原樣
+    clearTimeout(_requiredFriendResumeTimer);
+    _requiredFriendResumeTimer = setTimeout(async () => {
+      if (_requiredFriendResumeInFlight) return;
+      _requiredFriendResumeInFlight = true;
+      try {
+        const target = _activeRequiredFriendGate;
+        if (!target) return;
+        _setRequiredGateStatus('正在向 LINE 確認好友狀態…');
+        const status = await _resolveRequiredFriendStatus(target.storeId);
+        const stillActive = _activeRequiredFriendGate === target;
+        if (!stillActive) return; // 這期間已經被其他路徑 resolve（例如使用者自己重新整理頁面重跑 bootstrap）
+        if (status === 'friend') {
+          clearAwaitingFriendshipReturn();
+          closeRequiredFriendGate();
+          target.resolve({ ok: true });
+        } else if (status === 'non_friend') {
+          _setRequiredGateStatus('LINE 目前仍回傳尚未加入或仍在封鎖中，請完成加入後再重新確認。');
+        } else {
+          _setRequiredGateStatus('目前無法確認 LINE 好友狀態，請稍後再試。');
+        }
+      } finally {
+        _requiredFriendResumeInFlight = false;
+      }
+    }, 500);
+  }
+  try {
+    if (hasDOM && typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', attemptRequiredFriendGateResume);
+    }
+    if (typeof global.addEventListener === 'function') {
+      global.addEventListener('pageshow', attemptRequiredFriendGateResume);
+      global.addEventListener('focus', attemptRequiredFriendGateResume);
+    }
+  } catch (e) { /* 非標準瀏覽器環境，安全略過 */ }
+
   global.LineMemberGate = {
     // 既有 API（維持相容，勿刪除／勿變更行為）
     initLineMemberGate, isLiffAvailable, loginWithLine, getLineProfile,
@@ -2156,6 +3268,26 @@
     // Response Normalize／Timeout／Retry／錯誤碼顯示 helper。
     normalizeHandoffResponse, fetchWithTimeout, handoffErrorCodeToDisplay,
     classifyHandoffDeviceBrowser, setHandoffDebugEnabled, shouldRetryHandoff,
+    // H1.4.10 新增：LIFF 內被動辨識會員（不呼叫 liff.login()）
+    tryPassiveLiffIdentification,
+    // H1.4.10 Phase 2 新增：friend_entry／friend_checkout 免登入加好友引導
+    maybeShowFriendEntryGuide, maybeShowFriendCheckoutGuide,
+    closeFriendGuideModal, hasSeenFriendGuide, knownFriendStatus, openFriendGuideLink,
+    // H1.4.10 HISTORICAL-FRIEND-FIRST-TOUCH 新增
+    triggerHistoricalFriendSync,
+    // H1.4.10 hotfix30-FRIEND-SECRET-UX 新增：Friend Guide race condition 修正
+    // （Authoritative Priority／Modal Reconciliation，供頁面與測試共用）。
+    refreshAuthoritativeFriendState, reconcileFriendGuide,
+    // H1.4.10 hotfix30-B5-R5.4-FRIEND-LIVE 新增：TASK 4 真機診斷（只讀，
+    // 不含任何 token／原始 LINE userId）、TASK 2 backend authoritative
+    // refresh 內部 helper（供頁面／測試直接檢查，不改變既有公開行為）。
+    getFriendDiagnosticSnapshot, _fetchBackendFriendState, _updateCachedFriendStatus,
+    _reportFriendStateConflict,
+    // H1.4.10 REQUIRED LINE FRIEND GATE 新增：friend_entry_required／
+    // friend_checkout_required（免登入・不可略過）。
+    requireFriendOnEntryNoLogin, requireFriendBeforeCheckoutNoLogin,
+    closeRequiredFriendGate, attemptRequiredFriendGateResume,
+    _resolveRequiredFriendStatus, _isSafeLiffEnvironmentForRequiredGate,
   };
 
 })(window);

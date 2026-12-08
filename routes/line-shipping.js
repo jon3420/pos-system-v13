@@ -11,6 +11,8 @@
 'use strict';
 
 const express = require('express');
+const { buildLineCounterAllocationSnapshot, assertOneRowModified } = require('../utils/lineCounterAllocation');
+const { isDurableError } = require('../utils/db');
 const router  = express.Router();
 const { getDb } = require('../utils/db');
 const { broadcastToStore } = require('../utils/wssBroadcast');
@@ -23,10 +25,17 @@ const { resolveAddFriendUrl } = require('../utils/lineCheckoutHandoff'); // fix1
 // 不重做驗證規則（期限／最低消費／每人次數上限／tenant 隔離皆沿用同一份邏輯），
 // 也不影響 routes/line-shipping.js 本來「不共用外帶/外送購物車與驗證流程」的獨立設計。
 const { validateCoupon } = require('./coupons');
+const { normalizeTaiwanMobile } = require('../public/js/phone-utils'); // H1.4.10 PHONE-VALIDATION SSOT
 const { getStoreFeatures } = require('../middleware/featureGate');
 // fix18-10-hotfix22D：冷藏宅配公告的「自動休假公告」唯讀共用 routes/line-orders.js 已匯出的
 // Business Calendar 查詢函式（不修改 Business Calendar 本身、不影響 LINE 點餐公告既有邏輯）。
 const { getCalendarDateInfo } = require('./line-orders');
+// fix18-10-hotfix30-B5-R5.1-B：Geo Event Wiring —— 宅配已有結構化 city/
+// district（前端下拉選單填入，見上方 req.body 解構），confidence 直接視為
+// high，不需要（也不應該）再重新解析完整地址字串。宅配沒有店家外送距離的
+// 概念（走郵寄/貨運，不是店家自派），因此 distanceKm 一律不提供。
+const { normalizeDeliveryGeo, buildFulfillmentEventGeo } = require('../utils/geoResolver');
+const { GEO_SOURCE, GEO_CONTEXT } = require('../utils/geoConstants');
 
 // ── helpers（獨立於 line-orders.js，避免耦合既有外帶/外送邏輯）──────────
 function getSetting(db, storeId, key, def = '') {
@@ -53,10 +62,9 @@ function weekdayKey(dateStr) {
   const keys = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
   return keys[parseLocalDate(dateStr).getDay()];
 }
-function orderNumber() {
-  const n = new Date(), p = (v, l = 2) => String(v).padStart(l, '0');
-  return `SHIP-${n.getFullYear()}${p(n.getMonth() + 1)}${p(n.getDate())}-${p(n.getHours())}${p(n.getMinutes())}${p(n.getSeconds())}`;
-}
+// R54.4／MBV2-HF1-C5.1：與 LINE 點餐共用顯示編號產生器（秒級格式＋4 碼尾碼、同步查重、部分唯一索引保護）
+const OrderIdentity = require('../utils/orderIdentity');
+function orderNumber(db, storeId) { return OrderIdentity.allocateOrderNumber(db, storeId, 'SHIP-'); }
 async function triggerN8nWebhook(db, storeId, event, payload) {
   try {
     const url = getSetting(db, storeId, 'n8n_webhook_url', '');
@@ -89,6 +97,9 @@ function getShippingSettings(db, storeId) {
     'line_member_login_channel_id', 'line_member_liff_id', 'line_member_return_url',
     'line_member_title', 'line_member_description', 'line_member_friend_button_text',
     'line_member_login_button_text', 'line_member_skip_button_text',
+    // H1.4.10 hotfix30-B5-R5.4-FRIEND-LIVE：Safe Client Diagnostic Mode 開關
+    // （與 line-order 頁同一套 key，見 routes/settings.js 註解）。
+    'line_member_friend_diagnostic_enabled',
     // fix18-10-hotfix29-C（需求文件三）：與 line-order 頁同一個修正——之前這裡
     // 沒有讀取 line_add_friend_url，結帳頁永遠讀不到 LINE 整合中心設定的值。
     'line_add_friend_url',
@@ -430,9 +441,19 @@ router.post('/', (req, res) => {
       return res.status(400).json({ success: false, message: '請填寫收件地址' });
     }
 
+    // H1.4.10 PHONE-VALIDATION：backend authoritative validation（單一 PhoneUtils 來源）。
+    // invalid 時一律 400，不建立 shipping order／payment／shipping fee side effect／
+    // analytics，不得部分寫入。Storage Decision A：既有 DB phone 欄位繼續保存 local format。
+    const _phoneCheck = normalizeTaiwanMobile(phone);
+    if (!_phoneCheck.valid) {
+      return res.status(400).json({ success: false, error: 'INVALID_PHONE',
+        message: '請輸入正確的台灣手機號碼（09 開頭，共 10 碼）' });
+    }
+    const phoneNormalized = _phoneCheck.local;
+
     // ── 商品重新驗證 + 計價（後端不信任前端金額）──────────────────────
     let subtotal = 0;
-    const finalItems = [];
+    let finalItems = [];
     for (const item of items) {
       const pid = item.product_id || item.id;
       const prod = pid ? db.get('SELECT * FROM products WHERE id=? AND store_id=?', [pid, storeId]) : null;
@@ -479,7 +500,7 @@ router.post('/', (req, res) => {
           message: '優惠券功能未啟用',
         });
       }
-      const cvResult = validateCoupon(db, storeId, normalCouponCode, subtotal, phone);
+      const cvResult = validateCoupon(db, storeId, normalCouponCode, subtotal, phoneNormalized);
       if (!cvResult.ok) {
         return res.status(400).json({ success: false, message: cvResult.message, reason: 'coupon_invalid' });
       }
@@ -494,9 +515,9 @@ router.post('/', (req, res) => {
     //   total = discounted_subtotal + shipping_fee
     // 不得發生「前端顯示免運，後端卻重新加運費」的不一致，所以前後端共用同一套算法。
     const discountedSubtotal = Math.max(0, subtotal - discAmt);
-    const feeResult = calcShippingFee(settings, discountedSubtotal);
+    let feeResult = calcShippingFee(settings, discountedSubtotal);
     // 應付金額 = 商品小計 - 優惠折扣 + 宅配運費（運費本身不受折扣影響）
-    const finalTotal = discountedSubtotal + feeResult.shipping_fee;
+    let finalTotal = discountedSubtotal + feeResult.shipping_fee;
 
     // ── 到貨日期驗證 ─────────────────────────────────────────────────
     const finalArrivalType = arrival_type === 'date' ? 'date' : 'asap';
@@ -514,13 +535,79 @@ router.post('/', (req, res) => {
     // ── 建立訂單（寫入既有 orders 表，獨立欄位辨識）───────────────────
     const now = twNow();
     const uuid = uuidv4();
-    const orderNo = orderNumber();
+    const orderNo = orderNumber(db, storeId);
     const pad = (n, l = 2) => String(n).padStart(l, '0');
     const nowStr = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
-    const itemsJson = JSON.stringify(finalItems);
-    const total = finalTotal;
+    let itemsJson = JSON.stringify(finalItems);
+    let total = finalTotal;
 
-    db.run(
+    // fix18-10-hotfix30-B5-R5.1-B：宅配履約區域——直接用結構化 city/district
+    // （見上方說明），confidence=high、resolution 依是否有 district 決定。
+    // 郵遞區號只在既有欄位存在時帶入，沒有就是 null，不猜測。
+    const shippingGeo = normalizeDeliveryGeo({
+      source: GEO_SOURCE.SHIPPING_ADDRESS,
+      geoContext: GEO_CONTEXT.SHIPPING,
+      city: city || null,
+      district: district || null,
+      postalCode: postal_code || null,
+      distanceKm: null, // 宅配走貨運，沒有店家外送距離，不得拿外送距離代替
+    });
+
+    // H1.4.12 Phase 3C R44.2A：order INSERT、coupon redemption、counter
+    // UPDATE 是同一個 BEGIN/COMMIT/ROLLBACK 交易，交易內全部用 raw
+    // db._db.run()，COMMIT 後才 _save() 一次。（稽核：本 route 沒有任何
+    // ingredient deduction 呼叫，見 grep 結果與測試中的控制案例。）
+    // R44.2F：BEGIN／COMMIT／durable file write 由 db.runDurableTransaction() 統一管理；
+    // work 為同步函式，persistence 失敗時 memory 與 disk 都回到 before-state，side effect 只在 durable 成功後。
+    db.runDurableTransaction(() => {
+    // R44.2D：交易內 fresh 重建所有價格／名稱／小計／優惠折扣／運費／總額
+    // （fresh 讀 settings 與 products；BEGIN 前的計算只用於 UX 驗證，不作為寫入依據）。
+    {
+      const bad = (status, message, reason) => { const e = new Error('shipping pricing: ' + reason); e.httpStatus = status; e.publicBody = { success: false, message, reason }; return e; };
+      const stTx = getShippingSettings(db, storeId);
+      let subTx = 0; const fiTx = [];
+      for (const item of items) {
+        const pid = Number(item.product_id != null ? item.product_id : item.id);
+        if (!Number.isSafeInteger(pid) || pid <= 0) throw bad(400, '購物車商品格式錯誤', 'invalid_product_id');
+        const qtyTx = item.qty == null ? 1 : item.qty;
+        if (typeof qtyTx !== 'number' || !Number.isSafeInteger(qtyTx) || qtyTx <= 0) throw bad(400, '商品數量格式錯誤', 'invalid_qty');
+        const pTx = db.get('SELECT * FROM products WHERE id=? AND store_id=?', [pid, storeId]);
+        if (!pTx || !pTx.enabled || !Number(pTx.shipping_enabled)) throw bad(400, '購物車中有商品目前無法宅配，請重新確認', 'product_not_available');
+        const priceTx = Number(pTx.shipping_price) > 0 ? Number(pTx.shipping_price) : Number(pTx.price) || 0;
+        if (!Number.isFinite(priceTx) || priceTx < 0 || !Number.isSafeInteger(Math.round(priceTx * qtyTx))) throw bad(400, '訂單金額超出範圍', 'amount_overflow');
+        subTx += priceTx * qtyTx;
+        if (!Number.isFinite(subTx) || !Number.isSafeInteger(Math.round(subTx))) throw bad(400, '訂單金額超出範圍', 'amount_overflow');
+        fiTx.push({ product_id: pTx.id, name: (pTx.shipping_name && pTx.shipping_name.trim()) ? pTx.shipping_name : pTx.name, price: priceTx, qty: qtyTx, spec: pTx.shipping_spec || '' });
+      }
+      if (calcShippingFee(stTx, subTx).below_min_order) throw bad(400, '未達最低訂購金額', 'below_min_order');
+      let discTx = 0;
+      if (appliedCouponId) {
+        const cvTx = validateCoupon(db, storeId, normalCouponCode, subTx, phoneNormalized);
+        if (!cvTx.ok || cvTx.coupon.id !== appliedCouponId) throw bad(400, '優惠券目前無法使用', 'coupon_invalid');
+        discTx = cvTx.discount_amount;
+      }
+      const discountedTx = Math.max(0, subTx - discTx);
+      feeResult = calcShippingFee(stTx, discountedTx);
+      subtotal = subTx; discAmt = discTx; finalItems = fiTx;
+      finalTotal = discountedTx + feeResult.shipping_fee; total = finalTotal; itemsJson = JSON.stringify(finalItems);
+    }
+    // R44.2B：shipping share 判斷／final snapshot 在 BEGIN 之後由 transaction
+    // 內 fresh SELECT 的商品資料決定，並交給共用 builder。
+    // 註：本輪只把「counter participation」移入交易重讀；單價與商品資格驗證
+    // 仍在 BEGIN 前完成（未於交易內重讀，見報告的未完成項目）。
+    const freshShipRows = [];
+    finalItems.forEach(item => {
+      const prod = db.get('SELECT * FROM products WHERE id=? AND store_id=?', [item.product_id, storeId]);
+      // R44.2C：BEGIN 後 fresh 重驗 shipping 資格；不符 → 固定 business 400，整筆 rollback。
+      if (!prod || !prod.enabled || !Number(prod.shipping_enabled)) {
+        const ee = new Error('product eligibility changed'); ee.httpStatus = 400; ee.publicBody = { success: false, message: '購物車中有商品目前無法宅配，請重新確認', reason: 'product_not_available' }; throw ee;
+      }
+      if (Number(prod.shipping_share_line_stock) !== 0 && (Number(prod.line_quota_daily) > 0 || Number(prod.line_quota_enabled))) {
+        freshShipRows.push({ product_id: Number(item.product_id), counter_bucket: 'quota', qty: Number(item.qty) });
+      }
+    });
+    const shippingCounterAllocationSnapshot = buildLineCounterAllocationSnapshot(freshShipRows);
+    db._db.run(
       `INSERT INTO orders (
         id, uuid, order_number, store_id, order_mode, order_status, kitchen_status,
         customer_name, customer_phone,
@@ -531,53 +618,68 @@ router.post('/', (req, res) => {
         shipping_recipient_name, shipping_phone, shipping_postal_code, shipping_city,
         shipping_district, shipping_address, shipping_address_note,
         shipping_arrival_type, shipping_arrival_date, shipping_fee, shipping_free_discount,
-        shipping_carrier_name, shipping_status, line_user_id
-      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        shipping_carrier_name, shipping_status, line_user_id,
+        fulfillment_geo_city, fulfillment_geo_district, fulfillment_geo_source,
+        fulfillment_geo_confidence, fulfillment_geo_resolution, fulfillment_distance_band,
+        fulfillment_geo_county_code, fulfillment_geo_subdivision_code,
+        line_counter_bucket, line_counter_allocation_snapshot
+      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [
         uuid, uuid, orderNo, storeId, 'shipping', 'pending', 'pending',
-        recipient_name, phone,
+        recipient_name, phoneNormalized,
         itemsJson, payment_method, payment_method === 'cash' ? 'cash' : 'non_cash', 'pending',
         subtotal, discAmt > 0 ? 'coupon' : 'none', discAmt, subtotal, appliedCouponCode, total,
         note || '', 'synced', 'LINE', 'line', nowStr, nowStr,
         'shipping', 'line_shipping',
-        recipient_name, phone, postal_code || '', city || '',
+        recipient_name, phoneNormalized, postal_code || '', city || '',
         district || '', address, address_note || '',
         finalArrivalType, finalArrivalType === 'date' ? (arrival_date || '') : '', feeResult.shipping_fee, feeResult.free_discount,
         settings.shipping_carrier_name || '', 'pending', knownLineUserId || '',
+        shippingGeo.geo_city, shippingGeo.geo_district, shippingGeo.geo_source,
+        shippingGeo.geo_confidence, shippingGeo.geo_resolution, shippingGeo.geo_distance_band,
+        // fix18-10-hotfix30-B5-R5.2-A（Stage 8）：重用 normalizeDeliveryGeo()
+        // 已算好的 geo_county_code/geo_subdivision_code，不重新解析。
+        shippingGeo.geo_county_code, shippingGeo.geo_subdivision_code,
+        'quota', JSON.stringify(shippingCounterAllocationSnapshot),
       ]
     );
 
+    assertOneRowModified(db, 'shipping order INSERT');
+    db._db.run('UPDATE orders SET order_no_v=2 WHERE id=? AND store_id=?', [uuid, storeId]); // C5.1：新編號格式（唯一索引保護）
     // ── hotfix22-C：寫入 coupon_redemptions（訂單建立成功後，與 line-orders.js 相同做法）──
     if (appliedCouponId) {
-      try {
-        db.run(
-          `INSERT OR IGNORE INTO coupon_redemptions
-             (store_id, coupon_id, coupon_code, order_id, order_number,
-              customer_phone, discount_amount, original_total, final_total, created_at)
-           VALUES (?,?,?,?,?,?,?,?,?,?)`,
-          [
-            storeId, appliedCouponId, appliedCouponCode,
-            uuid, orderNo,
-            String(phone || '').trim(),
-            discAmt, subtotal, total, nowStr
-          ]
-        );
-      } catch (rErr) {
-        console.error('[line-shipping] coupon_redemptions 寫入失敗:', rErr.message);
-        // redemption 寫入失敗不中斷訂單，但記錄錯誤（與 line-orders.js 行為一致）
+      // R44.2C：同 standard——一般 INSERT、恰好 1 列、不 swallow-error；BEGIN 後 fresh 重驗 coupon。
+      const cvFresh = validateCoupon(db, storeId, String(coupon_code || '').trim().toUpperCase(), subtotal, phoneNormalized);
+      if (!cvFresh.ok || cvFresh.coupon.id !== appliedCouponId) {
+        const ce = new Error('coupon revalidation failed'); ce.httpStatus = 400; ce.publicBody = { success: false, message: '優惠券目前無法使用', reason: 'coupon_invalid' }; throw ce;
       }
+      db._db.run(
+        `INSERT INTO coupon_redemptions
+           (store_id, coupon_id, coupon_code, order_id, order_number,
+            customer_phone, discount_amount, original_total, final_total, created_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?)`,
+        [
+          storeId, appliedCouponId, appliedCouponCode,
+          uuid, orderNo,
+          String(phoneNormalized || '').trim(),
+          discAmt, subtotal, total, nowStr
+        ]
+      );
+      assertOneRowModified(db, 'shipping coupon redemption INSERT');
     }
 
     // ── 扣 LINE 共用份數（若商品設定共用）──────────────────────────
-    finalItems.forEach(item => {
-      const prod = db.get('SELECT * FROM products WHERE id=? AND store_id=?', [item.product_id, storeId]);
-      if (!prod) return;
-      if (Number(prod.shipping_share_line_stock) !== 0 && (Number(prod.line_quota_daily) > 0 || Number(prod.line_quota_enabled))) {
-        db.run(
-          `UPDATE products SET line_quota_sold = MAX(0, line_quota_sold + ?), updated_at=datetime('now','localtime') WHERE id=? AND store_id=?`,
-          [Number(item.qty), item.product_id, storeId]
-        );
-      }
+    // R44.2：這裡不再重新判斷「誰該扣」——上面已經用同一份 server-fresh
+    // 商品資料算過一次（shippingAllocationMap），這裡只依那份結果執行真正
+    // 的 UPDATE，避免兩處各自判斷、萬一商品資料在極短時間內被改動導致
+    // INSERT 寫的 snapshot 跟實際扣的 counter 對不上。
+    shippingCounterAllocationSnapshot.allocations.forEach(({ product_id: pid, qty }) => {
+      db._db.run(
+        `UPDATE products SET line_quota_sold = MAX(0, line_quota_sold + ?), updated_at=datetime('now','localtime') WHERE id=? AND store_id=?`,
+        [qty, pid, storeId]
+      );
+      assertOneRowModified(db, 'shipping counter UPDATE product ' + pid);
+    });
     });
 
     const newOrder = db.get('SELECT * FROM orders WHERE uuid=? AND store_id=?', [uuid, storeId]);
@@ -586,7 +688,7 @@ router.post('/', (req, res) => {
       broadcastToStore(wss, storeId, { type: 'line_shipping_order_created', order: { ...newOrder, items: finalItems } });
     } catch {}
     triggerN8nWebhook(db, storeId, 'line_shipping_new_order', {
-      order_number: orderNo, recipient_name, phone, total, items: finalItems,
+      order_number: orderNo, recipient_name, phone: phoneNormalized, total, items: finalItems,
     });
 
     // ── fix18-10-hotfix23-A：Analytics Foundation ──────────────────────
@@ -615,6 +717,10 @@ router.post('/', (req, res) => {
         line_user_id: knownLineUserId || null,
         channel_source: 'line',
         fulfillment_type: 'shipping',
+        // fix18-10-hotfix30-B5-R5.1-B：宅配履約 Geo（geo_context=shipping），
+        // 與外送的 geo_context=fulfillment 分開，Analytics 才能區分「店家外送」
+        // 與「宅配寄送」兩種履約模式（見需求文件三之 3）。
+        geo: buildFulfillmentEventGeo(shippingGeo),
       };
       logServerEvent(db, { ...evtBase, event_name: 'submit_order' });
       if (knownLineUserId) touchMemberOnOrder(db, storeId, knownLineUserId);
@@ -636,13 +742,18 @@ router.post('/', (req, res) => {
         subtotal, shipping_fee: feeResult.shipping_fee, free_discount: feeResult.free_discount,
         coupon_code: appliedCouponCode, discount_amount: discAmt,
         arrival_type: finalArrivalType, arrival_date: finalArrivalType === 'date' ? arrival_date : '',
-        recipient_name, phone, address, payment_method,
+        recipient_name, phone: phoneNormalized, address, payment_method,
         items: finalItems,
+        // R54.4／MBV2-HF1-C6.2：本人訂單操作憑證（付款恢復用；只回給下單者）
+        order_action_token: require('../utils/orderActionToken').issue(storeId, uuid),
       },
     });
   } catch (e) {
-    console.error('[line-shipping] POST error:', e.message);
-    res.status(500).json({ success: false, message: e.message });
+    console.error('[line-shipping] POST error:', e && e.stack ? e.stack : e); // server 端保留完整錯誤
+    if (isDurableError(e)) return res.status(503).json({ success: false, error: 'STORAGE_UNAVAILABLE', message: '系統忙碌中，請稍後再試' }); // R44.2F：固定 payload，不含 path／SQL／stack
+    if (e && e.httpStatus && e.publicBody) return res.status(e.httpStatus).json(e.publicBody);
+    // R44.2B：client 只收到固定、非枚舉、無內部資訊的 500 payload（不再回傳 e.message）
+    res.status(500).json({ success: false, error: 'INTERNAL_ERROR', message: '系統忙碌中，請稍後再試' });
   }
 });
 
@@ -661,6 +772,10 @@ function isFullPhoneShip(input) { return /^\d{6,}$/.test(String(input || '').rep
 function safeShippingOrder(order) {
   let items = [];
   try { items = typeof order.items === 'string' ? JSON.parse(order.items || '[]') : (order.items || []); } catch {}
+  // C5.4：商品行金額（保存資料）與統一付款顯示狀態
+  const PD = require('../utils/paymentDisplay');
+  items = PD.normalizeItems(items);
+  const _pdisp = (() => { try { return PD.computePaymentDisplay(getDb(), order.store_id, order); } catch (e) { return null; } })();
   const phone = String(order.shipping_phone || order.customer_phone || '');
   const shipStatus = order.shipping_status || 'pending';
   const payStatus = order.payment_status || 'pending';
@@ -670,7 +785,10 @@ function safeShippingOrder(order) {
     status: shipStatus,
     status_label: SHIP_STATUS_LABELS[shipStatus] || shipStatus,
     payment_status: payStatus,
-    payment_status_label: SHIP_PAYMENT_STATUS_LABELS[payStatus] || payStatus,
+    payment_status_label: _pdisp ? _pdisp.label : (SHIP_PAYMENT_STATUS_LABELS[payStatus] || payStatus),
+    payment_display: _pdisp,
+    amount_breakdown: PD.amountBreakdown(order, items),
+    order_ref: order.uuid || '',
     payment_method: order.payment_method || '',
     payment_method_label: SHIP_PAYMENT_METHOD_LABELS[order.payment_method] || order.payment_method || '',
     carrier_name: order.carrier_name || order.shipping_carrier_name || '',
@@ -731,16 +849,26 @@ router.get('/order/:orderNo', (req, res) => {
   try {
     const db = getDb();
     const storeId = req.storeId;
-    const order = db.get(
-      `SELECT * FROM orders WHERE store_id=? AND order_number=? AND fulfillment_type='shipping'`,
-      [storeId, req.params.orderNo]
-    );
+    // C5.1：付款返回可帶 ?ref=<uuid> 精確取單；只用編號時歷史重號不猜（409）
+    const ref = String(req.query.ref || '');
+    const found = ref
+      ? db.all(`SELECT * FROM orders WHERE store_id=? AND uuid=? AND order_number=? AND fulfillment_type='shipping'`, [storeId, ref, req.params.orderNo])
+      : db.all(`SELECT * FROM orders WHERE store_id=? AND order_number=? AND fulfillment_type='shipping' LIMIT 2`, [storeId, req.params.orderNo]);
+    if (found.length > 1) return res.status(409).json({ success: false, error: 'ORDER_REF_AMBIGUOUS', message: '此訂單編號對應到多張訂單，請聯絡店家核對' });
+    const order = found[0];
     if (!order) return res.status(404).json({ success: false, message: '找不到訂單' });
     let items = [];
     try { items = typeof order.items === 'string' ? JSON.parse(order.items || '[]') : (order.items || []); } catch {}
+    const PD = require('../utils/paymentDisplay');
+    items = PD.normalizeItems(items);
+    const pdisp = PD.computePaymentDisplay(db, storeId, order);
+    res.set('Cache-Control', 'no-store');
     res.json({
       success: true,
       data: {
+        payment_display: pdisp,
+        amount_breakdown: PD.amountBreakdown(order, items),
+        order_ref: order.uuid || '',
         order_number: order.order_number,
         status: order.shipping_status || order.order_status,
         recipient_name: order.shipping_recipient_name,
@@ -757,7 +885,7 @@ router.get('/order/:orderNo', (req, res) => {
         total: Number(order.total || 0),
         payment_method: order.payment_method,
         payment_status: order.payment_status || 'pending',
-        payment_status_label: SHIP_PAYMENT_STATUS_LABELS[order.payment_status] || order.payment_status || '待付款',
+        payment_status_label: pdisp ? pdisp.label : (SHIP_PAYMENT_STATUS_LABELS[order.payment_status] || order.payment_status || '待付款'),
         carrier_name: order.carrier_name || order.shipping_carrier_name || '',
         tracking_number: order.tracking_number || '',
         shipping_note: order.shipping_note || '',
@@ -783,7 +911,8 @@ router.get('/admin/orders', (req, res) => {
     const orders = db.all(
       `SELECT * FROM orders ${where} ORDER BY created_at DESC LIMIT ? OFFSET ?`,
       [...params, Number(limit), Number(offset)]
-    ).map(o => ({ ...o, items: typeof o.items === 'string' ? JSON.parse(o.items || '[]') : (o.items || []) }));
+    ).map(o => ({ ...o, items: typeof o.items === 'string' ? JSON.parse(o.items || '[]') : (o.items || []),
+      payment_display: (() => { try { return require('../utils/paymentDisplay').computePaymentDisplay(db, storeId, o); } catch (e) { return null; } })() }));
     const counts = db.all(
       `SELECT shipping_status, COUNT(*) as cnt FROM orders WHERE store_id=? AND fulfillment_type='shipping' GROUP BY shipping_status`,
       [storeId]
@@ -805,10 +934,7 @@ router.patch('/admin/orders/:id/status', (req, res) => {
     if (!SHIPPING_STATUSES.includes(newStatus)) {
       return res.status(400).json({ success: false, message: '無效的宅配狀態' });
     }
-    const order = db.get(
-      `SELECT * FROM orders WHERE store_id=? AND fulfillment_type='shipping' AND (order_number=? OR id=? OR uuid=?)`,
-      [storeId, rawId, rawId, rawId]
-    );
+    const order = OrderIdentity.resolveOrderRef(db, storeId, rawId, "fulfillment_type='shipping'").order; // C5.1：重號不猜
     if (!order) return res.status(404).json({ success: false, message: '找不到宅配訂單：' + rawId });
 
     // 選填：物流單號 / 物流公司 / 備註（V1 手動填寫）
@@ -849,10 +975,7 @@ router.patch('/admin/orders/:id/tracking', (req, res) => {
     const db = getDb();
     const storeId = req.storeId;
     const rawId = req.params.id;
-    const order = db.get(
-      `SELECT * FROM orders WHERE store_id=? AND fulfillment_type='shipping' AND (order_number=? OR id=? OR uuid=?)`,
-      [storeId, rawId, rawId, rawId]
-    );
+    const order = OrderIdentity.resolveOrderRef(db, storeId, rawId, "fulfillment_type='shipping'").order; // C5.1：重號不猜
     if (!order) return res.status(404).json({ success: false, message: '找不到宅配訂單：' + rawId });
 
     const { carrier_name, tracking_number, shipping_note } = req.body;

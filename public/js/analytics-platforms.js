@@ -85,14 +85,71 @@
     view_product: 'ViewContent',
     add_to_cart: 'AddToCart',
     begin_checkout: 'InitiateCheckout',
+    // fix18-10-hotfix30-B5-R5.4-G1.6-GA4-H1.4.8（CHECKOUT-ANALYTICS-UNIFICATION）：
+    // checkout_click＝使用者按下「前往結帳」，對應 Meta 標準轉換事件
+    // InitiateCheckout。這個 Meta 映射從 H1.4.7 就是這樣，H1.4.8 不變——這輪
+    // 只修正 GA4 那邊的映射（原本誤送 GA4 自訂事件 checkout_click，應改送
+    // GA4 標準事件 begin_checkout，見下方 GA4_EVENT_MAP 的註解）。
+    // view_cart（打開購物車摘要）語意上不是開始結帳，故意不映射到
+    // InitiateCheckout，讓 Meta 那邊留一個獨立的自訂事件名稱，不失真、不
+    // 誤增 InitiateCheckout 次數。
+    checkout_click: 'InitiateCheckout',
+    view_cart: 'view_cart',
     payment_started: 'AddPaymentInfo',
     purchase: 'Purchase',
   };
+  // fix18-10-hotfix30-B5-R5.4-G1.6-GA4-H1.4.7：Meta Pixel 對「標準事件」
+  // （PageView/ViewContent/AddToCart/InitiateCheckout/Purchase/...）用
+  // fbq('track', name, ...)；對「不在 Meta 標準事件清單裡的自訂事件」必須用
+  // fbq('trackCustom', name, ...)，否則 Meta 會把不明字串塞進 track()，事件
+  // 品質分數／自動比對會出問題。view_cart 不是 Meta 標準事件（Meta 沒有
+  // 「ViewCart」），故意保留成獨立自訂事件名稱、不誤併入 InitiateCheckout，
+  // 這裡用一個最小的 Set 記錄「哪些 canonical 事件要用 trackCustom」，不重寫
+  // 整套派送流程、不建立第二套 event map。
+  const META_CUSTOM_EVENTS = new Set(['view_cart']);
+  // fix18-10-hotfix30-B5-R5.4-G1.6-GA4-H1.4.4｜GA4 view_item 重複觸發修正：
+  // view_product 是「商品卡進入視窗」的曝光訊號（IntersectionObserver，見
+  // line-order.html / line-shipping.html 的 _setupViewProductObserver），語意上是
+  // 清單曝光（list impression），不是使用者真的選擇/開啟/查看某一個特定商品。
+  // 之前把 view_product 對應成 GA4 view_item，導致每次 render（首次載入／換分類／
+  // 搜尋）時，畫面上任何進入視窗的商品卡都會各自送一次 view_item —— 這就是
+  // Production 回報「使用者只點開第一個商品一次，GA4 卻收到 9 次 view_item」的
+  // 根因（9 張商品卡各自曝光各送一次，而不是同一次點擊被送 9 次）。
+  // 移除這個對應：view_product 只留給內部 /api/analytics/events 記錄與既有 Meta
+  // ViewContent（本輪不變更 Meta 語意），不再流向 GA4 view_item。
+  //
+  // R5.4-G1.6-GA4-H1.4.4 Reality Audit 結論：目前 line-order.html / line-shipping.html
+  // 沒有任何「開啟/查看單一商品內容」的介面（沒有商品詳情 modal／drawer／頁面，
+  // 商品卡本身點擊不會觸發任何 UI 反應）。因此本輪刻意「不」新增 view_item 事件名稱
+  // 對應——那需要先由 Production 決定要不要新增一個真正的商品查看互動，而不是由
+  // tracking 層自行造一個看不見的「點卡片＝查看」語意。詳見
+  // H1.4.4_GA4_VIEW_ITEM_DUPLICATE_REALITY_AUDIT.md 第六節。
+  // 目前狀態：view_item 在 GA4_EVENT_MAP 中不存在任何 key／send site，
+  // 這是刻意的（Homepage Load Contract：view_item delta = 0，且沒有製造假事件）。
+  // fix18-10-hotfix30-B5-R5.4-G1.6-GA4-H1.4.6｜PRODUCT-DETAIL-CHECKOUT-FLOW：
+  // 商品詳情 Modal 正式上線後，才新增這個 view_item 對應。與上方 H1.4.4 的
+  // 註解一致：view_product（清單曝光）永遠不映射到這裡；只有使用者主動點擊
+  // 商品卡並成功開啟商品詳情時，呼叫端（line-order.html/line-shipping.html
+  // 的 openProductDetail()）才會用 _trackEvent('view_item', {...}) 觸發一次。
   const GA4_EVENT_MAP = {
     page_view: 'page_view',
-    view_product: 'view_item',
     add_to_cart: 'add_to_cart',
+    view_item: 'view_item',
     begin_checkout: 'begin_checkout',
+    // fix18-10-hotfix30-B5-R5.4-G1.6-GA4-H1.4.8（CHECKOUT-ANALYTICS-UNIFICATION）：
+    // 事件契約修正——內部 checkout_click 是「前往結帳」的唯一權威來源，但
+    // GA4 端要送的是 GA4 的標準事件名稱 begin_checkout（GA4 電子商務標準事件
+    // 清單本身就叫 begin_checkout，這是 GA4 這個平台的命名，不是我們內部
+    // 事件名稱）。H1.4.7 版本曾經把 checkout_click 對應到 GA4 自訂事件
+    // 「checkout_click」，這個契約已過期：H1.4.8 起改為
+    //   內部 checkout_click → GA4 begin_checkout（送出，計 1 次）
+    //   GA4 自訂事件 checkout_click → 不再送出（0 次）
+    // 不得同時送兩筆（那會讓同一次「按下前往結帳」在 GA4 報表上變成兩個
+    //不同事件、報表對不上 Meta InitiateCheckout 的 1 次)。
+    // view_cart 依然獨立映射到 GA4 view_cart（打開購物車摘要，語意上不是
+    // 開始結帳，維持 H1.4.7 既有判斷不變）。
+    view_cart: 'view_cart',
+    checkout_click: 'begin_checkout',
     payment_started: 'add_payment_info',
     purchase: 'purchase',
   };
@@ -102,10 +159,14 @@
   function trackMeta(eventName, params, eventId) {
     if (!_config || !_config.metaEnabled || !_config.metaPixelId || !window.fbq) return;
     const metaName = META_EVENT_MAP[eventName] || eventName;
+    // fix18-10-hotfix30-B5-R5.4-G1.6-GA4-H1.4.7：自訂事件（目前只有 view_cart）
+    // 用 fbq('trackCustom', ...)；其餘（含 checkout_click→InitiateCheckout）
+    // 都是 Meta 標準事件，維持既有 fbq('track', ...) 呼叫方式，not 退步。
+    const method = META_CUSTOM_EVENTS.has(eventName) ? 'trackCustom' : 'track';
     try {
       const opts = eventId ? { eventID: String(eventId) } : undefined;
-      if (opts) window.fbq('track', metaName, params || {}, opts);
-      else window.fbq('track', metaName, params || {});
+      if (opts) window.fbq(method, metaName, params || {}, opts);
+      else window.fbq(method, metaName, params || {});
     } catch (e) {
       console.warn('[analytics-platforms] Meta Pixel 事件送出失敗:', e.message);
     }

@@ -14,6 +14,16 @@ const fetch = require('node-fetch'); // AI Marketing Center reverse proxy 用（
 const app  = express();
 const PORT = process.env.PORT || 5000;
 
+// fix18-10-hotfix30-B5-R5.1-B：Express trust proxy 設定（四、修正 Proxy 與
+// 來源 IP 信任模型）。R5.1-A changelog 指出這裡從未設定過，導致 utils/
+// geoSanitizer.js 只能靠「header 存在就相信」的不安全方式取得來源 IP。
+// 這裡改用 TRUST_PROXY env 控制（見 utils/geoSanitizer.js
+// computeTrustProxySetting() 的完整規則與預設值 false），刻意不硬寫
+// `app.set('trust proxy', true)`，避免任何客戶端偽造的 X-Forwarded-For 被
+// 全盤信任。部署 Zeabur 時再依實際反向代理層數調整 TRUST_PROXY。
+const { computeTrustProxySetting } = require('./utils/geoSanitizer');
+app.set('trust proxy', computeTrustProxySetting(process.env.TRUST_PROXY));
+
 const server = http.createServer(app);
 
 const wss = new WebSocketServer({ server, path: '/orders' });
@@ -124,13 +134,48 @@ app.use(bodyParser.urlencoded({ extended: true }));
 // fix18-10-hotfix22A：LINE 內建瀏覽器（尤其 iOS）對 .html 進入頁常有過度快取問題，
 // 導致客戶端點開 line-order.html / line-shipping.html 時吃到舊版畫面。
 // 僅對 .html 文件關閉快取，其餘靜態資源（js/css/圖片）不受影響、行為不變。
+//
+// H1.4.10 REQUIRED GATE｜LINE MEMBER ASSET CACHE-BUST FIX（真機回報：部署
+// REQUIRED GATE 後既有會員自動辨識失效、非好友通知不出現）：
+// query version（?v=h1-4-10-required-gate-1／?v=h1-4-10-phone-1）已經處理
+// 大部分情況，但 query string 快取失效在部分中間層 CDN／代理設定下不保證
+// 生效，這裡再加一層 defense-in-depth——只針對這兩支「新版 HTML 呼叫了新
+// API、若拿到舊版就會被 try/catch 靜默吞掉」的關鍵 runtime 檔案關閉快取，
+// 不對全部 js/css/圖片全面 no-cache（避免不必要的效能退化）。
 app.use(express.static(path.join(__dirname, 'public'), {
   setHeaders: (res, filePath) => {
     if (filePath.endsWith('.html')) {
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    } else if (filePath.endsWith(path.join('js', 'line-member-gate.js')) || filePath.endsWith(path.join('js', 'phone-utils.js'))) {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     }
   },
 }));
+
+// H1.4.12 Phase 3（規格三.2）：快閃取餐獨立網址——不複製第二份完整的
+// line-order.html，一律回傳既有檔案，由前端依 pathname／query parameters
+// （store_id/campaign/session）切換為快閃入口情境。快取策略沿用上面
+// express.static 對 .html 的 no-store/no-cache 設定精神（快閃場次狀態會
+// 隨時間變化，不應該被瀏覽器快取舊畫面）。
+// H1.4.12 Phase 3A.2（規格三.2 修正）：Phase 3B（public/line-order.html 的
+// entry_context／快閃 UI 整合）尚未開始，這裡絕不能繼續把 /popup-order
+// 導向「完全沒有 popup 模式」的一般外帶／外送點餐頁——那樣會讓顧客真的
+// 點開一個看起來正常、卻完全沒有場次概念的一般外帶頁面，誤導成一般外帶
+// 訂單（而且一般外帶結帳完全不會走 popup 的 allocation／snapshot 邏輯）。
+// 在 Phase 3B 真正把 popup 模式整合進 line-order.html 之前，回傳明確的
+// 503 placeholder，讓前端／QA 清楚知道這個網址目前尚未可用，不會誤觸一般
+// 外帶流程。
+// H1.4.12 Phase 3B（Popup Recovery Identity Landing 輪）：popup 前端
+// entry_context／checkout／recovery identity bridge 已經完成並通過測試，
+// 這裡改為直接回傳既有 line-order.html（不複製第二份檔案），由前端
+// resolvePopupEntryContext() 依 pathname/query 決定是「一般匿名 popup
+// entry」還是「recovery entry」（session+recovery_token+recovery_handoff
+// 三者必須同時存在，缺一律 fail closed，見該函式）。完整購物車
+// restore/reconcile 仍在後續回合完成，本檔案本身尚未宣稱 Phase 3B 完成。
+app.get('/popup-order', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  res.sendFile(path.join(__dirname, 'public', 'line-order.html'));
+});
 
 app.post('/webhook/n8n', (req, res) => {
   console.log('[n8n Webhook]', JSON.stringify(req.body, null, 2));
@@ -285,12 +330,28 @@ function scheduleDailyQuotaReset() {
 }
 
 initDb().then((db) => {
+  // fix18-10-hotfix30-B 第十二點：server 啟動時就安全補上 line_takeout_enabled /
+  // line_delivery_enabled 欄位，不依賴管理員手動執行 migration script 或先編輯過一次商品，
+  // 避免正式環境只跑過 script 才會有欄位、其他環境仍缺欄位的落差。可重複呼叫，不影響既有資料。
+  try {
+    const { ensureProductModeColumns, ensureProductSaleWindowColumns } = require('./routes/products');
+    if (typeof ensureProductModeColumns === 'function') ensureProductModeColumns(db);
+    // fix18-10-hotfix30-C1：外帶/外送商品販售時段欄位同樣在開機時安全補上，
+    // 不依賴管理員手動執行 migration script 或先編輯過一次商品；可重複呼叫，不影響既有資料。
+    if (typeof ensureProductSaleWindowColumns === 'function') ensureProductSaleWindowColumns(db);
+  } catch (e) {
+    console.error('[boot] ensureProductModeColumns 補欄位失敗（不影響其他功能啟動）：', e.message);
+  }
   autoResetTodayClosed();
   autoResetSoldOutToday(); // hotfix13-BUG2：啟動時先跑一次，避免伺服器重啟後錯過午夜排程
   scheduleDailyQuotaReset();
 
   // ── Super Admin 總控台（獨立，不需 storeGuard）────────
   app.use('/api/super-admin', require('./routes/superAdmin'));
+  // fix18-10-hotfix30-B5-R5.4-G1.6-A2-T1：暫時性 Zeabur Client IP Trust 診斷
+  // 端點，Super Admin 限定，不啟用/不影響任何 Geo Provider 功能（見
+  // routes/admin-geo-diagnostic.js 頂部說明）。
+  app.use('/api/admin/geo', require('./routes/admin-geo-diagnostic'));
 
   // ── hotfix11/12 診斷 API：GET /api/debug/schema ──────────
   // 部署後呼叫此 API 可確認線上 SQLite schema 是否正確（無需登入）
@@ -385,6 +446,8 @@ initDb().then((db) => {
   app.use('/api/payment-gateways', requireStore, requireFeature('payment_api'), require('./routes/payment-gateways'));
   // LINE Pay v3 — 不需要 payment_api feature gate，/confirm 由 LINE 直接呼叫
   app.use('/api/linepay', requireStore, require('./routes/linepay'));
+  // R54.4／MBV2-HF1-C5.2：付款待核對（員工 JWT＋付款 API 功能權限；店別只信任 JWT）
+  app.use('/api/linepay-admin', require('./middleware/storeGuard').requireStaffJwt, requireFeature('payment_api'), require('./routes/linepay').adminRouter);
   // fix18-06: Google Maps proxy & delivery fee calculation
   app.use('/api/maps',     requireStore, require('./routes/maps'));
   app.use('/api/delivery', requireStore, require('./routes/delivery'));
@@ -406,9 +469,11 @@ initDb().then((db) => {
   });
   app.get('/callback/linepay', (req, res) => {
     // LINE Pay confirm callback 別名
-    const storeId = req.query.store_id || 'store_001';
-    const { transactionId, orderId } = req.query;
-    res.redirect(`/api/linepay/confirm?store_id=${storeId}&transactionId=${transactionId || ''}&orderId=${orderId || ''}`);
+    // C5.1：完整轉送查詢參數（含付款嘗試 attempt），callback 才能唯一定位訂單
+    const q = new URLSearchParams();
+    for (const [k, v] of Object.entries(req.query || {})) if (typeof v === 'string') q.set(k, v);
+    if (!q.get('store_id')) q.set('store_id', 'store_001');
+    res.redirect(`/api/linepay/confirm?${q.toString()}`);
   });
   app.use('/api/print',            requireStore, require('./routes/print'));
   app.use('/api/print-jobs',       requireStore, require('./routes/printJobs'));
@@ -416,6 +481,13 @@ initDb().then((db) => {
   app.use('/api/kitchen',          requireStore, require('./routes/kitchen'));
   app.use('/api/ingredients',      requireStore, requireFeature('inventory'), require('./routes/ingredients'));
 
+  // H1.4.12 Phase 3A.1：快閃取餐公開端點獨立掛載，不套用 requireStore——
+  // session/campaign 的 public_code 全域唯一，store_id 由 code 本身反查，
+  // 不信任 query/body/header 的 store_id（見 routes/popup-public.js 開頭
+  // 說明）。掛在 /api/line-orders 前綴、且比下面一般 requireStore 版路由早
+  // 註冊，Express 會先讓這個 router 處理它認得的路徑，其餘一般 LINE 點餐
+  // API 落到下面 requireStore 版本，兩者互不影響。
+  app.use('/api/line-orders', require('./routes/popup-public'));
   const lineOrderRouter = require('./routes/line-orders');
   app.use('/api/line-shop',    requireStore, requireFeature('line_order'), (req, res, next) => { req.url = '/shop'; lineOrderRouter(req, res, next); });
   app.use('/api/line-menu',    requireStore, requireFeature('line_order'), (req, res, next) => { req.url = '/menu'; lineOrderRouter(req, res, next); });
@@ -424,6 +496,12 @@ initDb().then((db) => {
   app.use('/api/line-validate-cart', requireStore, requireFeature('line_order'), (req, res, next) => { req.url = '/validate-cart'; lineOrderRouter(req, res, next); });
   app.use('/api/line-orders',  requireStore, requireFeature('line_order'), lineOrderRouter);
   app.use('/api/online-orders', requireStore, requireFeature('line_order'), require('./routes/online-orders'));
+
+  // H1.4.12 Phase 2：🚐 快閃取餐排程中心 — 管理端 API。requireStaffJwt +
+  // requireFeature('line_order') 已內建在 routes/popup-pickup.js 的
+  // router.use() 裡（store_id 只信任已驗證 JWT），這裡不再額外掛 requireStore，
+  // 避免 query/x-store-id 有機會被誤用為店家依據。
+  app.use('/api/popup-pickup', require('./routes/popup-pickup'));
 
   // fix18-10-hotfix26-F8-B（需求文件五／十二）：Messenger →「到 LINE 完成結帳」
   // Cart Handoff Token create/restore API。
@@ -443,6 +521,48 @@ initDb().then((db) => {
   // 沿用既有 LINE 相關路由的授權慣例（requireStore + line_order 授權）。
   app.use('/api/line-member', requireStore, requireFeature('line_order'), require('./routes/line-member'));
 
+  // R54.4／MBV2-HF1-C3：商品想買登記。顧客端沿用 LINE 點餐授權慣例（requireStore + line_order），
+  // 身分只信任 member_session；後台只信任店家 JWT（requireStaffJwt，不接受 query/header store_id）。
+  {
+    const _pd = require('./routes/product-demand');
+    const { requireStaffJwt } = require('./middleware/storeGuard');
+    app.use('/api/product-demand-admin', requireStaffJwt, requireFeature('line_order'), _pd.adminRouter);
+    app.use('/api/product-demand', requireStore, requireFeature('line_order'), _pd.publicRouter);
+  }
+
+  // H1.4.12 Phase 3B（Popup Recovery Identity Bridge — Corrective
+  // Completion）：identity landing 專用的 resolve-target 端點，故意獨立、
+  // 不掛 requireStore（store 要從 token 反查，驗證前根本沒有已知 store）。
+  // 必須掛在下面那個 requireStore 版本的 /api/cart-recovery 之前，Express
+  // 才會用這個更精確、無 requireStore 的路徑處理 /resolve-target，不會落到
+  // 下面那個需要 store_id 的一般 middleware chain。
+  app.use('/api/cart-recovery/resolve-target', require('./routes/cart-recovery-resolve-target'));
+
+  // H1.4.12 Phase 3B（Popup Recovery LIFF Member Bootstrap）：bootstrap-member
+  // 與 liff-config 同樣獨立、不掛 requireStore（store 要從 recovery_token
+  // 反查），必須掛在下面 requireStore 版本的 /api/cart-recovery 之前。
+  app.use('/api/cart-recovery', require('./routes/cart-recovery-bootstrap'));
+
+  // H1.4.12 Phase 3B（Popup Recovery Cart Restore／Reconcile）：兩階段
+  // prepare/commit，同樣獨立、不掛 requireStore。
+  app.use('/api/cart-recovery', require('./routes/cart-recovery-popup-restore'));
+
+  // H1.4.10 Phase 4B：Cart Recovery Consent（同意透過 LINE 提醒）。沿用既有
+  // LINE 相關路由的授權慣例（requireStore + line_order 授權），與
+  // /api/line-member 同一層級，但職責完全分開（consent 不是身分驗證本身）。
+  app.use('/api/cart-recovery', requireStore, requireFeature('line_order'), require('./routes/cart-recovery'));
+
+  // H1.4.10 Phase 4C：n8n orchestration。/process-due 是 server-to-server
+  // 呼叫（HMAC 驗證於路由內部），不走 requireStore；/secret/rotate 是
+  // Admin 動作，路由檔案內部自行套用 requireStore（見
+  // routes/cart-recovery-orchestration.js 對兩支端點的不同中介層）。
+  app.use('/api/cart-recovery/orchestration', require('./routes/cart-recovery-orchestration')(requireStore));
+
+  // H1.4.10 Phase 4D（此輪僅做最小可靠切面，見 Reality Audit）：Recovery
+  // Analytics Dashboard，只讀 API，requireStaffJwt（沿用既有
+  // /api/line-analytics 慣例，不是瀏覽器 member_session）。
+  app.use('/api/cart-recovery-dashboard', requireStore, requireFeature('line_order'), require('./routes/cart-recovery-dashboard'));
+
   // fix18-10-hotfix26-E：LINE Verify Health Dashboard × LINE Analytics Center。
   // 純唯讀報表 API，只讀取 routes/line-member.js 早就寫好的 analytics_events／
   // line_members／line_member_history，不是第二套 Verify／Login API，路由內
@@ -457,7 +577,37 @@ initDb().then((db) => {
 
   // fix18-10-hotfix23-A：Analytics Foundation（前台轉換事件收集，獨立路由，不掛 feature gate，
   // 與既有 dashboard/reports 系統各自獨立，僅需 store 存在即可寫入事件）
+  // R54.4／MBV2-HF1-C5：補貨通知成效（營運分析中心）。沿用員工 JWT（店別只信任 JWT）＋ reports 報表權限；
+  // 掛在一般 /api/analytics 之前，摘要與明細都不能以 query store_id 取得。
+  {
+    const { requireStaffJwt } = require('./middleware/storeGuard');
+    app.use('/api/analytics/restock-notify', requireStaffJwt, requireFeature('reports'), require('./routes/product-demand').reportRouter);
+    // R54.4／MBV2-HF1-C5.1：歷史重號訂單診斷（唯讀；員工 JWT，店別只信任 JWT）
+    app.get('/api/order-identity/diagnostics', requireStaffJwt, (req, res) => {
+      try { res.set('Cache-Control', 'no-store'); res.json({ success: true, data: require('./utils/orderIdentity').diagnostics(require('./utils/db').getDb(), req.storeId, req.query || {}) }); }
+      catch (e) { console.error('[order-identity] diagnostics:', e && e.message); res.status(500).json({ success: false, message: '系統忙碌，請稍後再試' }); }
+    });
+  }
   app.use('/api/analytics', requireStore, require('./routes/analytics'));
+  // fix18-10-hotfix30-B5-R5.1-B：Geo Analytics API —— 沿用同一組
+  // requireStore（store_id 解析/驗證），reports 授權在 routes/analytics-geo.js
+  // 內每條 route 各自套用 requireFeature('reports')，與既有
+  // /api/analytics/cart-abandonment 等端點同一套保護，不另創新的權限系統。
+  app.use('/api/analytics/geo', requireStore, require('./routes/analytics-geo'));
+  // fix18-10-hotfix30-B5-R5.4-G1：Geo Intelligence V2 — Live Geo Map + Heatmap
+  // Foundation。獨立掛載點（不是 /api/analytics/geo 底下的新路由），因為這支
+  // router 內部混合了「後台讀取（requireFeature('reports')）」與「顧客頁面
+  // 公開回報座標（POST /coordinate，無 feature gate）」兩種存取層級，刻意跟
+  // 純後台用的 /api/analytics/geo 分開，避免未來稽核時混淆保護等級。
+  app.use('/api/geo-live', requireStore, require('./routes/geo-live'));
+
+  // fix18-10-hotfix30-B5-R5.4-G1.6-GA4-H1: GA4 城市歷史統計/即時快照/行政區
+  // 轉換地圖——後台限定，沿用同一組 requireFeature('reports') 保護。
+  app.use('/api/analytics/ga4-geo', requireStore, requireFeature('reports'), require('./routes/ga4-geo'));
+
+  // fix18-10-hotfix31-R1：CRM Action Center（分群/動作管理），沿用 Operation Analytics
+  // 同一組 reports 授權（分群/動作都是「深度分析」的延伸操作，不是獨立的付費功能）。
+  app.use('/api/crm', requireStore, requireFeature('reports'), require('./routes/crm'));
 
   app.get('/api/printers/list', async (req, res) => {
     try {
@@ -474,6 +624,9 @@ initDb().then((db) => {
 
   // importExport — inventory endpoints wrapped with featureGate inside the router
   // (full route handled inside importExport.js with inline checks)
+  // R54.4-MBV2：資料備份／搬家 V2（分類備份、選擇性還原、日期篩選、串流上傳）。
+  // 只接受店家 JWT（requireStaffJwt），不接受 x-store-id／query store_id。
+  app.use('/api/migration/v2', require('./routes/migration-v2'));
   app.use('/api', requireStore, require('./routes/importExport'));
   app.use('/api', requireStore, require('./routes/migration')); // fix18-10
 
@@ -620,5 +773,20 @@ initDb().then((db) => {
     console.log(`📡 POS: http://localhost:${addr.port}`);
     console.log(`🔐 Super Admin: http://localhost:${addr.port}/system-admin`);
     console.log(`🔌 WebSocket: ws://localhost:${addr.port}/orders\n`);
+    // R54.4／MBV2-HF1-C5.2：啟動後與定期補齊「金流已付款、核心已提交」但尚未完成的本機副作用（purchase、payment_success、會員消費）。
+    // 只處理本機資料，不呼叫外部 API；外部付款核對由後台「付款待核對」或下一次付款 callback 觸發。
+    const _lprSweep = () => { try { const r = require('./utils/linePayRecovery').sweepSideEffects(require('./utils/db').getDb()); if (r.done || r.pending) console.log(`[linepay_recovery] side effects: done=${r.done} pending=${r.pending}`); } catch (e) { console.warn('[linepay_recovery] sweep:', e && e.message); } };
+    setTimeout(_lprSweep, 3000).unref();
+    setInterval(_lprSweep, 5 * 60 * 1000).unref();
+    // R54.4／MBV2-HF1-C6：恢復販售自動補貨通知——啟動後恢復上次中斷的合法工作（排隊中事件、因重啟暫停的自動批次中
+    // 從未交給 LINE 的項目），之後每分鐘檢查排隊事件。全店自動開關關閉時不做任何事；匯入資料不會被當成新工作。
+    const _raBoot = () => { try { const RA = require('./utils/restockAuto'); const r = RA.bootRecover(require('./utils/db').getDb()); if (r.requeued || r.resumed_batches) console.log(`[restock_auto] boot: requeued=${r.requeued} resumed_batches=${r.resumed_batches}`); console.log(`[restock_auto] boot recovery done (stale_batches=${r.stale_batches || 0} legacy_review=${r.legacy_review || 0})`); } catch (e) { console.warn('[restock_auto] boot:', e && e.message); } };
+    setTimeout(_raBoot, 2000).unref();
+    setInterval(() => { try { require('./utils/restockAuto').sweep(require('./utils/db').getDb()); } catch (e) { console.warn('[restock_auto] sweep:', e && e.message); } }, 60 * 1000).unref();
+    // R54.4／MBV2-HF1-C6.2：補貨登記份數連動補齊（訂購中逾期／付款結果／取消回復；只處理本機資料、不呼叫外部 API、不發送通知）
+    const _pdsSweep = (boot) => { try { const r = require('./utils/demandSettlement').sweep(require('./utils/db').getDb(), { boot: boot === true }); if (r.changed || r.failed || process.env.PD_SETTLE_SWEEP_LOG === '1') console.log(`[demand_settlement] sweep: round=${r.round} orders=${r.orders} changed=${r.changed} failed=${r.failed}` + (process.env.PD_SETTLE_SWEEP_LOG === '1' ? ' ' + JSON.stringify(r.cats) : '')); } catch (e) { console.warn('[demand_settlement] sweep:', e && e.message); } };
+    setTimeout(() => _pdsSweep(true), 2500).unref(); // 啟動時：待辦不等待退避（重啟後立即補齊）
+    // C6.2 補修：補齊間隔可由環境變數 PD_SETTLE_SWEEP_MS 調整（預設 60 秒、最短 1 秒；只影響本機補齊頻率）
+    setInterval(() => _pdsSweep(false), Math.max(1000, Number(process.env.PD_SETTLE_SWEEP_MS) || 60 * 1000)).unref();
   });
 }).catch(e => { console.error('DB 初始化失敗:', e); process.exit(1); });

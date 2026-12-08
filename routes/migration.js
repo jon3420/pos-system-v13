@@ -47,6 +47,13 @@ const {
 //  留到這裡，改用可透過 MIGRATION_UPLOAD_LIMIT_MB 環境變數調整的上限解析。
 //  這個 parser 只掛在下面這兩條路由上，不影響搬家路由以外的任何 API。
 // ══════════════════════════════════════════════════════════════════════════
+// R54.4-MBV2：舊版搬家／匯出入端點改為「只接受店家 JWT」。
+// 原本經 requireStore 也接受 x-store-id header 或 ?store_id=，等於任何人知道店家代碼
+// 就能下載全店資料或以 replace 模式清空店家資料。前端（apiFetch）一律帶 Bearer token，
+// 不受影響。僅限下列路徑，不影響掛在同一個 /api 前綴的其他 API。
+const { requireStaffJwt } = require('../middleware/storeGuard');
+router.use(['/migration', '/export/orders', '/export/preorders', '/import/orders', '/import/preorders'], requireStaffJwt);
+
 const migrationJsonParser = express.json({
   limit: `${MIGRATION_UPLOAD_LIMIT_MB}mb`,
 });
@@ -1191,7 +1198,8 @@ router.post('/migration/import', migrationJsonParser, (req, res) => {
               try { rawRun(raw,`DELETE FROM order_logs WHERE order_id IN (${ph})`,ch); } catch {}
             }
           } catch {}
-          try { rawRun(raw,`DELETE FROM settings WHERE store_id=?`,[storeId]); } catch {}
+          // R54.4-MBV2：保留 pos_password（店家登入密碼雜湊），避免清空後密碼被重設為預設值
+          try { rawRun(raw,`DELETE FROM settings WHERE store_id=? AND key<>'pos_password'`,[storeId]); } catch {}
           try { rawRun(raw,`DELETE FROM delivery_platforms WHERE store_id=?`,[storeId]); } catch {}
           try { rawRun(raw,`DELETE FROM delivery_fees WHERE store_id=?`,[storeId]); } catch {}
 
@@ -1540,8 +1548,37 @@ router.post('/migration/import', migrationJsonParser, (req, res) => {
               if (mode === 'overwrite') {
                 // 覆蓋更新：只更新非敏感欄位（lmInsertCandidates 已預先排除 token／secret 類欄位）。
                 // 不新增重複會員（同一 line_user_id 只會 UPDATE，不會 INSERT 第二筆）。
-                const updCols = lmInsertCandidates.filter(c =>
+                let updCols = lmInsertCandidates.filter(c =>
                   c !== 'store_id' && c !== 'line_user_id' && lmCols.has(c));
+                // H1.4.10 hotfix30-B5-R5.4-FRIEND-LIVE（TASK 7 資料保存稽核）：
+                // 根因——overwrite 模式先前會無條件用匯入檔案裡的 is_friend／
+                // is_blocked／friend_since／last_friend_check 蓋掉 DB 目前的值。
+                // 若匯入的是一份「較舊」的備份（例如匯出當下客人還沒加好友，
+                // 之後才透過 Follow Webhook 更新成好友），重新匯入會把 DB 目前
+                // 較新的好友狀態打回舊值，且不會自動觸發新的 Follow Webhook，
+                // 使用者只能靠封鎖再解除才能救回（此為「系統覆蓋後，原本好友
+                // 都要封鎖再解除才能識別」這個回報的其中一個真實成因，見本輪
+                // TASK 7）。修法：這幾個好友相關欄位只在「匯入值本身沒有比 DB
+                // 目前紀錄的 last_friend_check 舊」時才覆蓋；查無時間戳可比較
+                // （DB 尚無任何檢查紀錄，或匯入值本身缺 last_friend_check）一律
+                // 視為不擋（沿用 utils/lineFriendSync.js 既有「無法比較就不擋」
+                // 安全預設），不影響其餘欄位（display_name／消費統計等）照常
+                // 覆蓋。
+                const FRIEND_PROTECTED_COLS = new Set(['is_friend', 'is_blocked', 'friend_since', 'last_friend_check']);
+                if (updCols.some((c) => FRIEND_PROTECTED_COLS.has(c))) {
+                  const existingFriendRow = safeGet(db,
+                    'SELECT last_friend_check FROM line_members WHERE store_id=? AND line_user_id=?',
+                    [storeId, lineUserId]);
+                  const existingCheckedAt = (existingFriendRow && existingFriendRow.last_friend_check) || '';
+                  const incomingCheckedAt = m.last_friend_check || '';
+                  const existingMs = existingCheckedAt ? Date.parse(existingCheckedAt) : NaN;
+                  const incomingMs = incomingCheckedAt ? Date.parse(incomingCheckedAt) : NaN;
+                  const incomingIsOlderOrUnknown = Number.isFinite(existingMs) &&
+                    (!Number.isFinite(incomingMs) || incomingMs < existingMs);
+                  if (incomingIsOlderOrUnknown) {
+                    updCols = updCols.filter((c) => !FRIEND_PROTECTED_COLS.has(c));
+                  }
+                }
                 if (updCols.length) {
                   const updVals = [...updCols.map(c => src[c] ?? null), storeId, lineUserId];
                   const updSql = `UPDATE line_members SET ${updCols.map(c => `${c}=?`).join(',')},updated_at=datetime('now','localtime') WHERE store_id=? AND line_user_id=?`;
@@ -2267,6 +2304,8 @@ router.post('/migration/import', migrationJsonParser, (req, res) => {
         // ── settings ──────────────────────────────────────────────────
         const settingsCols = schemas['settings'];
         for (const s of (d.settings||[])) {
+          // R54.4-MBV2：受保護設定不匯入（避免備份檔改掉目前店家密碼／跨店帶入他店密碼）
+          if (s && s.key === 'pos_password') { results.settings.skipped++; continue; }
           try {
             const src = { store_id: storeId, key: s.key||'', value: s.value||'' };
             const q = buildDynamicInsert('settings',

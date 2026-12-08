@@ -2,6 +2,7 @@
 'use strict';
 
 const express = require('express');
+const { isDurableError } = require('../utils/db');
 const router  = express.Router();
 const { getDb }  = require('../utils/db');
 const { toGrams, fromGrams } = require('../utils/unitConvert');
@@ -10,7 +11,7 @@ const { v4: uuidv4 } = require('uuid');
 const fetch    = require('node-fetch');
 const { writeInventoryLog } = require('./inventory');
 const {
-  applyOrderStatusChange, restockOrderItems, requiresRefundOnCancel,
+  applyOrderStatusChange, restockOrderItems, requiresRefundOnCancel, restoreLineQuotaCounters, classifyPersistedOrder,
 } = require('../utils/orderStatusFlow'); // hotfix13-BUG7：統一狀態機（單一來源，line-orders.js / online-orders.js 也引用同一份）
 
 // ── fix18-09：safe migration（不重建資料庫）────────────────
@@ -53,18 +54,27 @@ const DISCOUNT_CATEGORY_LABEL = {
 };
 
 // ── helpers ───────────────────────────────────────────────
-function orderNumber() {
-  const n = new Date(), p = (v, l=2) => String(v).padStart(l,'0');
-  return `${n.getFullYear()}${p(n.getMonth()+1)}${p(n.getDate())}-${p(n.getHours())}${p(n.getMinutes())}${p(n.getSeconds())}`;
-}
+// R54.4／MBV2-HF1-C5.1：與 LINE 點餐共用顯示編號產生器（秒級格式＋4 碼尾碼、同步查重、部分唯一索引保護）
+const OrderIdentity = require('../utils/orderIdentity');
+function orderNumber(db, storeId) { return OrderIdentity.allocateOrderNumber(db, storeId, ''); }
 
+// R44.1B-4B Phase B：consumer audit（完整搜尋 public/、routes/、utils/、
+// scripts/ 以外沒有任何 export/report endpoint，以及所有非測試檔案）確認
+// line_counter_bucket／line_counter_allocation_snapshot 這兩個 internal
+// mutation authority 欄位，除了本檔案自己（透過 parseOrder 把 raw row
+// spread 進 response）之外，沒有任何 production consumer（public/ 目錄
+// 完全沒有命中，後端也只有 schema／writer／restore logic 三類，沒有任何
+// 一處讀取 response 裡的這兩個欄位）。既然沒有真實用途，這裡從共用
+// serializer 排除，detail／list／PATCH／void 這些全部經過 parseOrder()
+// 的 response 會同時套用，不影響 DB row 本身或 restore 邏輯本身的讀寫。
+const INTERNAL_ORDER_FIELDS = ['line_counter_bucket', 'line_counter_allocation_snapshot'];
 function parseOrder(o) {
   if (!o) return null;
   const discountAmt = Number(o.discount_amount || 0);
   const total       = Number(o.total || 0);
   // fix18-09：若無 original_total，倒推
   const originalTotal = o.original_total ? Number(o.original_total) : total + discountAmt;
-  return {
+  const result = {
     ...o,
     items:                    typeof o.items === 'string' ? JSON.parse(o.items) : o.items,
     received_amount:          Number(o.received_amount          || 0),
@@ -92,6 +102,8 @@ function parseOrder(o) {
     platform_order_no:        o.platform_order_no || '',
     delivery_status:          o.delivery_status   || '',
   };
+  for (const f of INTERNAL_ORDER_FIELDS) delete result[f];
+  return result;
 }
 
 function deductInventory(db, items, orderId, action, storeId) {
@@ -321,7 +333,9 @@ router.get('/', (req, res) => {
        FROM orders WHERE ${clause} AND status!='void' AND order_status!='cancelled'`,
       params
     );
-    res.json({ success: true, data: orders.map(parseOrder), stats });
+    // C5.4：每筆附上伺服器統一付款顯示狀態（後台訂單頁、LINE 預購管理共用），不只顯示付款方式
+    const PD = require('../utils/paymentDisplay');
+    res.json({ success: true, data: orders.map((o) => { const x = parseOrder(o); try { x.payment_display = PD.computePaymentDisplay(db, storeId, o); } catch (e) { x.payment_display = null; } return x; }), stats });
   } catch(e) { res.status(500).json({ success: false, message: e.message }); }
 });
 
@@ -374,12 +388,12 @@ router.get('/:id', (req, res) => {
     const db = getDb();
     ensureFix1809Columns(db);
     const storeId = req.storeId;
-    const order = db.get(
-      'SELECT * FROM orders WHERE (id=? OR order_number=?) AND store_id=?',
-      [req.params.id, req.params.id, storeId]
-    );
+    const order = OrderIdentity.resolveOrderRef(db, storeId, req.params.id).order;
     if (!order) return res.status(404).json({ success: false, message: '訂單不存在' });
-    res.json({ success: true, data: parseOrder(order) });
+    const data = parseOrder(order);
+    // C5.4.2：快閃訂單附上與列表相同的付款／成立判定（後台詳情不再只有付款方式）；其他訂單輸出不變
+    if (order.pickup_type === 'popup') { try { data.payment_display = require('../utils/paymentDisplay').computePaymentDisplay(db, storeId, order); } catch (e) { data.payment_display = null; } }
+    res.json({ success: true, data });
   } catch(e) { res.status(500).json({ success: false, message: e.message }); }
 });
 
@@ -388,10 +402,7 @@ router.get('/:id/logs', (req, res) => {
   try {
     const db = getDb();
     const storeId = req.storeId;
-    const order = db.get(
-      'SELECT id, order_number FROM orders WHERE (id=? OR order_number=?) AND store_id=?',
-      [req.params.id, req.params.id, storeId]
-    );
+    const order = OrderIdentity.resolveOrderRef(db, storeId, req.params.id).order;
     if (!order) return res.status(404).json({ success: false, message: '訂單不存在' });
     const logs = db.all('SELECT * FROM order_logs WHERE order_id=? ORDER BY created_at DESC', [order.id]);
     res.json({ success: true, data: logs.map(l => ({
@@ -464,7 +475,7 @@ router.post('/', async (req, res) => {
       return res.status(400).json({ success: false, message: '實收金額不足' });
 
     const id           = uuidv4();
-    const order_number = orderNumber();
+    const order_number = orderNumber(db, storeId);
     const effDelivStatus = order_mode === 'delivery' ? (delivery_status || 'preparing') : '';
     const normCat = normalizeDiscountCategory(discount_category);
 
@@ -494,6 +505,7 @@ router.post('/', async (req, res) => {
        platform_order_no || '', effDelivStatus]
     );
 
+    db.run('UPDATE orders SET order_no_v=2 WHERE id=? AND store_id=?', [id, storeId]); // C5.1：新編號格式（唯一索引保護）
     deductInventory(db, items, id, 'sale', storeId);
 
     if (customer_phone) {
@@ -525,10 +537,7 @@ router.put('/:id', async (req, res) => {
     const db = getDb();
     ensureFix1809Columns(db);
     const storeId = req.storeId;
-    const order = db.get(
-      'SELECT * FROM orders WHERE (id=? OR order_number=?) AND store_id=?',
-      [req.params.id, req.params.id, storeId]
-    );
+    const order = OrderIdentity.resolveOrderRef(db, storeId, req.params.id).order;
     if (!order) return res.status(404).json({ success: false, message: '訂單不存在' });
     if (order.status === 'void') return res.status(400).json({ success: false, message: '已作廢訂單不可修改' });
 
@@ -753,10 +762,7 @@ router.patch('/:id/status', (req, res) => {
   try {
     const db = getDb();
     const storeId = req.storeId;
-    const order = db.get(
-      'SELECT * FROM orders WHERE (id=? OR order_number=?) AND store_id=?',
-      [req.params.id, req.params.id, storeId]
-    );
+    const order = OrderIdentity.resolveOrderRef(db, storeId, req.params.id).order;
     if (!order) return res.status(404).json({ success: false, message: '訂單不存在' });
     if (order.status === 'void') return res.status(400).json({ success: false, message: '已作廢訂單不可修改狀態' });
     const { order_status } = req.body;
@@ -770,7 +776,10 @@ router.patch('/:id/status', (req, res) => {
       requires_refund: result.requiresRefund,
       message: result.message,
     });
-  } catch(e) { res.status(500).json({ success: false, message: e.message }); }
+  } catch(e) {
+    if (isDurableError(e)) return res.status(503).json({ success: false, error: 'STORAGE_UNAVAILABLE', message: '系統忙碌中，請稍後再試' });
+    res.status(500).json({ success: false, message: e.message });
+  }
 });
 
 // POST /:id/refund-complete — hotfix13-BUG6：店家完成退款後，標記待退款訂單為已退款
@@ -778,10 +787,7 @@ router.post('/:id/refund-complete', (req, res) => {
   try {
     const db = getDb();
     const storeId = req.storeId;
-    const order = db.get(
-      'SELECT * FROM orders WHERE (id=? OR order_number=?) AND store_id=?',
-      [req.params.id, req.params.id, storeId]
-    );
+    const order = OrderIdentity.resolveOrderRef(db, storeId, req.params.id).order;
     if (!order) return res.status(404).json({ success: false, message: '訂單不存在' });
     if (order.refund_status !== 'pending_refund') {
       return res.status(400).json({ success: false, message: '此訂單目前沒有待退款狀態' });
@@ -814,10 +820,7 @@ router.patch('/:id/delivery-status', (req, res) => {
   try {
     const db = getDb();
     const storeId = req.storeId;
-    const order = db.get(
-      'SELECT * FROM orders WHERE (id=? OR order_number=?) AND store_id=?',
-      [req.params.id, req.params.id, storeId]
-    );
+    const order = OrderIdentity.resolveOrderRef(db, storeId, req.params.id).order;
     if (!order) return res.status(404).json({ success: false, message: '訂單不存在' });
     if (order.status === 'void') return res.status(400).json({ success: false, message: '已作廢訂單不可修改狀態' });
     const { delivery_status } = req.body;
@@ -836,46 +839,128 @@ router.post('/:id/void', (req, res) => {
   try {
     const db = getDb();
     const storeId = req.storeId;
-    const order = db.get(
-      'SELECT * FROM orders WHERE (id=? OR order_number=?) AND store_id=?',
-      [req.params.id, req.params.id, storeId]
-    );
+    const order = OrderIdentity.resolveOrderRef(db, storeId, req.params.id).order;
     if (!order) return res.status(404).json({ success: false, message: '訂單不存在' });
     if (order.status === 'void') return res.status(400).json({ success: false, message: '訂單已作廢' });
     const { reason='', operator='staff' } = req.body;
     if (!reason?.trim()) return res.status(400).json({ success: false, message: '作廢原因為必填' });
 
     const items = typeof order.items === 'string' ? JSON.parse(order.items) : order.items;
-    db.run(
-      `INSERT INTO order_logs (store_id,order_id,order_number,action,reason,operator,before_data,after_data,
-         before_total,after_total,amount_diff,before_payment,after_payment,
-         before_received,after_received,before_change,after_change)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      [storeId, order.id, order.order_number, 'void', reason.trim(), operator,
-       order.items, order.items,
-       Number(order.total), 0, -Number(order.total),
-       order.payment_method, order.payment_method,
-       Number(order.received_amount || 0), 0, Number(order.change_amount || 0), 0]
-    );
-    // hotfix13-BUG5：改用共用的回補函式（同時支援食材配方商品 + 秤重庫存商品），
-    // 跟取消訂單（PATCH /:id/status）、LINE 訂單取消用同一套回補規則
-    restockOrderItems(db, items, order.order_number || order.id, storeId, '訂單作廢回補');
-
-    // hotfix13-BUG6：LinePay 已付款訂單作廢 → 待退款，不當作單純作廢結案
+    const isPopupOrder = order.pickup_type === 'popup';
     const needsRefund = requiresRefundOnCancel(order);
-    db.run(
-      `UPDATE orders SET status='void',order_status='cancelled',void_reason=?,voided_at=datetime('now','localtime'),
-         ${needsRefund ? "refund_status='pending_refund'," : ''}
-         updated_at=datetime('now','localtime') WHERE id=? AND store_id=?`,
-      [reason.trim(), order.id, storeId]
-    );
+
+    if (isPopupOrder && order.popup_session_id) {
+      // H1.4.12 Phase 3A.2 修正：popup 訂單作廢時，order_log + 訂單狀態變更 +
+      // allocation release 必須是同一個 raw BEGIN/COMMIT transaction。交易內
+      // 完全使用 db._db.run()（不會自行 _save()），COMMIT 成功後才手動呼叫
+      // durable file write（R44.2F：由 db.runDurableTransaction() 管理，取代舊的手動 save）。任一步驟失敗都 ROLLBACK 並往外拋出例外（外層
+      // try/catch 轉成 500），不吞錯誤、不回傳假成功。popup 訂單本來就不
+      // 跑 restockOrderItems()（見上方 Phase 3A.1 說明），所以這個分支完全
+      // 不需要處理一般庫存回補。
+      const { releasePopupOrderAllocations } = require('../utils/popupCheckout');
+      db.runDurableTransaction(() => { // R44.2F：durable transaction（memory＋disk 一致）
+        // R54.4／MBV2-HF1-C6.2 補修：同一交易內（狀態更新之前）保存交易中重新讀取的原履約狀態，供份數回復使用（重啟後仍可依此處理）
+        require('../utils/demandSettlement').recordVoidTaskRaw(db._db, storeId, order.id);
+        db._db.run(
+          `INSERT INTO order_logs (store_id,order_id,order_number,action,reason,operator,before_data,after_data,
+             before_total,after_total,amount_diff,before_payment,after_payment,
+             before_received,after_received,before_change,after_change)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+          [storeId, order.id, order.order_number, 'void', reason.trim(), operator,
+           order.items, order.items,
+           Number(order.total), 0, -Number(order.total),
+           order.payment_method, order.payment_method,
+           Number(order.received_amount || 0), 0, Number(order.change_amount || 0), 0]
+        );
+        db._db.run(
+          `UPDATE orders SET status='void',order_status='cancelled',void_reason=?,voided_at=datetime('now','localtime'),
+             ${needsRefund ? "refund_status='pending_refund'," : ''}
+             updated_at=datetime('now','localtime') WHERE id=? AND store_id=?`,
+          [reason.trim(), order.id, storeId]
+        );
+        releasePopupOrderAllocations(db, storeId, order.id, order.popup_session_id);
+      });
+    } else {
+      const isLineOrderForVoid = order.source === 'line' || !!order.customer_line_id;
+      // H1.4.12 Phase 3C R44：舊的 classifyPersistedOrder() pre-check（R34）
+      // 是在 versioned snapshot 機制出現之前設計的，現在真正的 authority
+      // 是 restoreLineQuotaCounters() 自己依 snapshot 做的判斷（snapshot=
+      // NULL 時一律 fail closed，不再看 bucket 或 pickup_time）。這裡移除
+      // 舊的 pre-check，改成在交易內呼叫 restoreLineQuotaCounters() 並檢查
+      // 它真正的回傳值——這是本輪稽核發現的真實 bug：先前這個回傳值完全
+      // 沒被檢查，導致 snapshot=NULL 的訂單仍然能被成功 void。
+      // H1.4.12 Phase 3C R35：order_log INSERT、庫存/食材回補、LINE
+      // counter 回補、狀態 UPDATE，四者現在是同一個 BEGIN/COMMIT/ROLLBACK
+      // 交易——先前這四步是各自獨立的 auto-save 呼叫，任一步失敗都可能
+      // 留下「log 寫了但狀態沒變」或「狀態變了但庫存沒補」這種半套狀態。
+      db.runDurableTransaction(() => { // R44.2F：durable transaction（memory＋disk 一致）
+        // R54.4／MBV2-HF1-C6.2 補修：同一交易內（狀態更新之前）保存交易中重新讀取的原履約狀態，供份數回復使用（重啟後仍可依此處理）
+        require('../utils/demandSettlement').recordVoidTaskRaw(db._db, storeId, order.id);
+        db._db.run(
+          `INSERT INTO order_logs (store_id,order_id,order_number,action,reason,operator,before_data,after_data,
+             before_total,after_total,amount_diff,before_payment,after_payment,
+             before_received,after_received,before_change,after_change)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+          [storeId, order.id, order.order_number, 'void', reason.trim(), operator,
+           order.items, order.items,
+           Number(order.total), 0, -Number(order.total),
+           order.payment_method, order.payment_method,
+           Number(order.received_amount || 0), 0, Number(order.change_amount || 0), 0]
+        );
+        // H1.4.12 Phase 3C R38 稽核修正（P0，已用 mixed-transition 矩陣
+        // 重現，不是臆測）：這裡原本不論訂單是否已經被 PATCH /:id/status
+        // cancel 過（order_status 已經是 'cancelled'、資源已經被那次
+        // cancel 釋放過一次），void 都會無條件再跑一次
+        // restockOrderItems()／restoreLineQuotaCounters()，導致
+        // cancelled→void 這個 transition 把 counter／ingredient 又恢復了
+        // 第二次。這裡只在「資源還沒被釋放過」（order_status 還不是
+        // cancelled，等同 isCancellable(order.order_status) 用在 void
+        // 場景）時才真正回補；已經是 cancelled 的訂單轉成 void，只補上
+        // void 的 metadata／log，不再動 counter／ingredient。
+        const alreadyReleased = order.order_status === 'cancelled';
+        if (!alreadyReleased) {
+          // hotfix13-BUG5：改用共用的回補函式（同時支援食材配方商品 + 秤重庫存商品），
+          // 跟取消訂單（PATCH /:id/status）、LINE 訂單取消用同一套回補規則。
+          restockOrderItems(db, items, order.order_number || order.id, storeId, '訂單作廢回補', { includeGramsStock: !isLineOrderForVoid });
+          // H1.4.12 Phase 3C 稽核修正（P0）：void 先前完全沒有呼叫這個函式，
+          // 代表作廢一張 LINE 今日單/預購單之後，line_quota_sold/
+          // line_preorder_sold 永遠不會恢復——跟 cancel 的行為不對稱。用跟
+          // cancel 完全相同的 canonical 回補函式，維持兩條路徑一致；
+          // voidCounterClassification 已經在上面驗證過不是 invalid。
+          const restoreResult = restoreLineQuotaCounters(db, storeId, order, null);
+          if (isLineOrderForVoid && restoreResult && restoreResult.ok === false) {
+            const err = new Error(restoreResult.message);
+            err.httpStatus = restoreResult.code || 409;
+            err.errorCode = restoreResult.error || 'LINE_COUNTER_RESTORE_FAILED';
+            throw err;
+          }
+        }
+        // hotfix13-BUG6：LinePay 已付款訂單作廢 → 待退款，不當作單純作廢結案
+        db._db.run(
+          `UPDATE orders SET status='void',order_status='cancelled',void_reason=?,voided_at=datetime('now','localtime'),
+             ${needsRefund ? "refund_status='pending_refund'," : ''}
+             updated_at=datetime('now','localtime') WHERE id=? AND store_id=?`,
+          [reason.trim(), order.id, storeId]
+        );
+      });
+    }
+
+    // R54.4／MBV2-HF1-C6.2：作廢後同步補貨登記份數。作廢前已完成（已履約）→ 待核對、不自動回復；未完成 → 依原綁定回復。fail-open。
+    // C6.2 補修：作廢前履約狀態只採用交易內保存的作廢待辦（不使用記憶體中的訂單資料）；本次失敗或中斷由定期補齊依待辦處理
+    if (order.uuid) require('../utils/demandSettlement').safeSync(db, storeId, order.uuid, {}, 'order_void');
     res.json({
       success: true,
       data: parseOrder(db.get('SELECT * FROM orders WHERE id=? AND store_id=?', [order.id, storeId])),
       requires_refund: needsRefund,
       message: needsRefund ? '訂單已作廢，該筆為 LINE Pay 已付款訂單，請至待退款清單處理退款' : undefined,
     });
-  } catch(e) { res.status(500).json({ success: false, message: e.message }); }
+  } catch(e) {
+    if (isDurableError(e)) return res.status(503).json({ success: false, error: 'STORAGE_UNAVAILABLE', message: '系統忙碌中，請稍後再試' });
+    if (e && e.httpStatus) {
+      return res.status(e.httpStatus).json({ success: false, error: e.errorCode, message: e.message });
+    }
+    res.status(500).json({ success: false, message: e.message });
+  }
 });
 
 // POST /:id/reprint
@@ -883,10 +968,7 @@ router.post('/:id/reprint', async (req, res) => {
   try {
     const db = getDb();
     const storeId = req.storeId;
-    const order = db.get(
-      'SELECT * FROM orders WHERE (id=? OR order_number=?) AND store_id=?',
-      [req.params.id, req.params.id, storeId]
-    );
+    const order = OrderIdentity.resolveOrderRef(db, storeId, req.params.id).order;
     if (!order) return res.status(404).json({ success: false, message: '訂單不存在' });
     const { type='receipt' } = req.body;
     let printResult = { success: false, message: '列印未啟用' };
@@ -912,10 +994,7 @@ router.post('/webhook-test/:id', async (req, res) => {
   try {
     const db = getDb();
     const storeId = req.storeId;
-    const order = db.get(
-      'SELECT * FROM orders WHERE (id=? OR order_number=?) AND store_id=?',
-      [req.params.id, req.params.id, storeId]
-    );
+    const order = OrderIdentity.resolveOrderRef(db, storeId, req.params.id).order;
     if (!order) return res.status(404).json({ success: false, message: '訂單不存在' });
     await sendWebhook(order);
     res.json({ success: true, message: 'Webhook 已觸發' });

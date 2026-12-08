@@ -19,7 +19,7 @@ const express = require('express');
 const router = express.Router();
 const { getDb } = require('../utils/db');
 const { verifyLineIdToken, getFriendshipStatus } = require('../utils/lineMemberAuth');
-const { createMemberSession } = require('../utils/lineMemberSession');
+const { createMemberSession, verifyMemberSession } = require('../utils/lineMemberSession');
 const {
   upsertMemberProfile, linkMemberSession, updateTouchAttribution,
   maskLineUserId, computeLifecycleStage,
@@ -82,6 +82,29 @@ function checkRateLimit(storeId, ip) {
 function getSetting(db, storeId, key) {
   const row = db.get('SELECT value FROM settings WHERE store_id=? AND key=?', [storeId, key]);
   return row ? row.value : '';
+}
+
+// H1.4.10 hotfix30-B5-R5.4-FRIEND-LIVE（TASK 5）：/friend-conflict 只寫稽核
+// 紀錄，但顧客頁面 lifecycle（pageshow/focus/visibilitychange burst）可能
+// 短時間內重複觸發同一個 member 的同一種衝突，這裡用「同一 store+member+
+// 衝突類型」的短效 in-memory 去重（與上面 rateBucket 相同慣例，皆為單一
+// process 記憶體、不需要落地成資料表），短時間內只真的寫入一次，其餘直接
+// 回 success（idempotent，前端不需要特殊處理重複回應）。
+const CONFLICT_DEDUPE_WINDOW_MS = 5 * 60 * 1000; // 5 分鐘
+const conflictDedupeBucket = new Map();
+setInterval(() => {
+  const now = Date.now();
+  for (const [key, ts] of conflictDedupeBucket.entries()) {
+    if (now - ts > CONFLICT_DEDUPE_WINDOW_MS) conflictDedupeBucket.delete(key);
+  }
+}, 10 * 60 * 1000).unref?.();
+function shouldSkipConflictWrite(storeId, lineUserId, conflictType) {
+  const key = `${storeId}|${lineUserId}|${conflictType}`;
+  const now = Date.now();
+  const last = conflictDedupeBucket.get(key);
+  if (last && now - last < CONFLICT_DEDUPE_WINDOW_MS) return true;
+  conflictDedupeBucket.set(key, now);
+  return false;
 }
 
 // fix18-10-hotfix26-E（需求文件十）：verify_debug 三個條件之一——呼叫端必須帶
@@ -241,6 +264,14 @@ router.post('/verify', async (req, res) => {
           retry_attempt: clientRetryAttempt,
           client_event: ap.gate_stage || null,
         } });
+      // H1.4.10 section F：被動辨識（gate_stage=liff_auto_identify）失敗時，
+      // 額外記錄專用事件供 Dashboard／回歸測試判讀，metadata 只含允許欄位，
+      // 完全不影響上面既有的 line_login_failed 事件與既有回應內容。
+      if (ap.gate_stage === 'liff_auto_identify') {
+        const liffFailReasonMap = { EXPIRED_ID_TOKEN: 'id_token_expired', MISSING_ID_TOKEN: 'id_token_missing', ID_TOKEN_MISSING: 'id_token_missing' };
+        logServerEvent(db, { ...evtBase, event_name: 'line_liff_auto_identify_failed',
+          metadata: { page_type: ap.order_mode || null, reason_code: liffFailReasonMap[verifyResult.code] || 'verify_failed', is_in_client: true, is_logged_in: true } });
+      }
       // 不得因 LINE API 錯誤回 500 破壞點餐（需求文件六）
       const failurePayload = {
         success: false, reason: verifyResult.reason, message: verifyResult.message,
@@ -338,6 +369,13 @@ router.post('/verify', async (req, res) => {
     logServerEvent(db, { ...evtBase, event_name: 'line_login_success',
       metadata: { is_friend: finalIsFriend, gate_stage: ap.gate_stage || null, http_status: 200, elapsed_ms: verifyElapsedMs, diagnostic_only: false } });
     logServerEvent(db, { ...evtBase, event_name: 'member_login', metadata: { gate_stage: ap.gate_stage || null } });
+    // H1.4.10 section F：被動辨識成功時額外記錄專用事件（真實性已由後端驗證
+    // 完成，見上方 verifyLineIdToken()），不影響既有 line_login_success／
+    // member_login 事件與既有回應內容，純 additive。
+    if (ap.gate_stage === 'liff_auto_identify') {
+      logServerEvent(db, { ...evtBase, event_name: 'line_liff_auto_identify_success',
+        metadata: { page_type: ap.order_mode || null, is_in_client: true, is_logged_in: true } });
+    }
 
     if (upsertResult && upsertResult.friendEvent) {
       logServerEvent(db, { ...evtBase, event_name: upsertResult.friendEvent, metadata: {} });
@@ -388,6 +426,297 @@ router.post('/verify', async (req, res) => {
     console.error('[line-member] POST /verify error:', e.message);
     // 不得讓例外破壞點餐流程，回傳結構化失敗，前端安全 fallback
     res.status(200).json({ success: false, reason: 'exception', code: 'UNKNOWN_VERIFY_ERROR', message: '驗證發生錯誤，請稍後再試' });
+  }
+});
+
+// ══════════════════════════════════════════════════════════════════
+// POST /api/line-member/link-context — H1.4.10 section I
+//
+// LIFF 被動辨識成功後，購物車 cart_id 可能還沒建立（顧客第一次 add_to_cart
+// 才會建立），因此需要一支獨立、可重複呼叫的「補綁定」端點，把已驗證的
+// LINE 會員與目前 visitor_id/session_id/cart_id 對齊。
+//
+// 安全原則（需求文件九）：
+//   - 絕不接受前端直接傳入的 raw line_user_id；一律透過 member_session
+//     （verifyMemberSession，內部同時檢查簽章與 store_id 是否相符，天生
+//     防止跨店綁定）換得可信 line_user_id。
+//   - idempotent：linkMemberSession() 內部本來就是依
+//     (store_id, line_user_id, visitor_id) unique 做 upsert，重複呼叫只會
+//     更新 session_id/cart_id，不會建立重複資料列。
+//   - 不得因每次 cart_updated 都被瘋狂呼叫：這裡只做輕量 rate limit，前端
+//     呼叫時機的節流（signature 去重）由呼叫端（line-member-gate.js /
+//     line-order.html／line-shipping.html）負責。
+// ══════════════════════════════════════════════════════════════════
+router.post('/link-context', (req, res) => {
+  try {
+    const db = getDb();
+    const storeId = req.storeId;
+    const ip = req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown';
+
+    if (!checkRateLimit(storeId, `link-context|${ip}`)) {
+      return res.status(429).json({ success: false, reason: 'rate_limited', code: 'RATE_LIMITED' });
+    }
+
+    const { member_session, visitor_id, session_id, cart_id } = req.body || {};
+    if (!member_session || typeof member_session !== 'string') {
+      return res.status(200).json({ success: false, reason: 'missing_member_session' });
+    }
+    const lineUserId = verifyMemberSession(member_session, storeId);
+    if (!lineUserId) {
+      // 簽章錯誤／過期／店家不符：一律安全 fallback，不得 500，不得暴露原因細節。
+      return res.status(200).json({ success: false, reason: 'invalid_session' });
+    }
+    const visitorId = typeof visitor_id === 'string' ? visitor_id.slice(0, 200) : '';
+    if (!visitorId) {
+      return res.status(200).json({ success: false, reason: 'missing_visitor_id' });
+    }
+    const linked = linkMemberSession(db, storeId, lineUserId, {
+      visitor_id: visitorId,
+      session_id: typeof session_id === 'string' ? session_id.slice(0, 200) : '',
+      cart_id: typeof cart_id === 'string' ? cart_id.slice(0, 200) : '',
+    });
+    res.json({ success: !!linked });
+  } catch (e) {
+    console.error('[line-member] POST /link-context error:', e.message);
+    // 不得讓例外破壞下單流程（需求文件九）
+    res.status(200).json({ success: false, reason: 'exception' });
+  }
+});
+
+// ══════════════════════════════════════════════════════════════════
+// POST /api/line-member/friend-state — H1.4.10 hotfix30-B5-R5.4-FRIEND-LIVE
+// （TASK 2：Backend authoritative refresh）
+//
+// 根因（見本輪需求文件 CASE 1～3）：friend_entry／friend_checkout 這類「免
+// 登入」模式的前端只讀本地 member_session 快取（saveMemberSession() 寫入的
+// is_friend），這份快取只在真的跑過一次完整 /verify（登入／被動辨識／手動
+// 重新確認）後才會建立，且之後不會自己更新——即使 LINE Follow/Unfollow
+// Webhook 已經把後端 line_members.is_friend 改成最新值，本地快取仍是舊的。
+//
+// 這支端點只做一件事：拿既有（已簽章過、已驗證身份）的 member_session，
+// 直接重新查一次 line_members 目前的 is_friend/friend_status，回傳給前端
+// 更新本地快取——完全不呼叫 LINE 官方 API、不建立/更新任何會員資料、不寫
+// CRM Timeline、不呼叫 upsertMemberProfile()/applyFriendEvent()、也不呼叫
+// logServerEvent()（見 TASK 3：不得新增 GA4/Meta 事件）。純唯讀。
+//
+// 安全性：不接受前端直接傳入的 line_user_id，一律透過 verifyMemberSession()
+// 換得可信身份（與 /link-context 相同原則），且此 token 早已是真正登入／
+// 被動辨識流程核發，不是新的信任來源，不新增第二套 member database。
+router.post('/friend-state', (req, res) => {
+  try {
+    const db = getDb();
+    const storeId = req.storeId;
+    const ip = req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown';
+    if (!checkRateLimit(storeId, `friend-state|${ip}`)) {
+      return res.status(429).json({ success: false, reason: 'rate_limited', code: 'RATE_LIMITED' });
+    }
+    const { member_session } = req.body || {};
+    if (!member_session || typeof member_session !== 'string') {
+      return res.status(200).json({ success: false, reason: 'missing_member_session' });
+    }
+    const lineUserId = verifyMemberSession(member_session, storeId);
+    if (!lineUserId) {
+      // 簽章錯誤／過期／店家不符：安全 fallback，不得 500、不得暴露原因細節
+      // （與 /link-context 相同慣例）。
+      return res.status(200).json({ success: false, reason: 'invalid_session' });
+    }
+    const row = db.get(
+      'SELECT is_friend, friend_status, last_friend_check, last_friend_check_at, friend_source FROM line_members WHERE store_id=? AND line_user_id=?',
+      [storeId, lineUserId]
+    );
+    const requireFriend = getSetting(db, storeId, 'line_member_require_friend') === '1';
+    const isFriend = row ? (row.is_friend === 1 ? true : row.is_friend === 0 ? false : null) : null;
+    // 內部診斷用途（TASK 3：只用來標示這是「重新取得 Backend member state」
+    // 這條路徑，不是分析事件，也不會出現在任何 GA4/Meta 回報裡）。
+    if (process.env.LINE_MEMBER_DEBUG === '1') {
+      console.log('[line-member][friend-state]', JSON.stringify({ store_id: storeId, reason: 'friend_status_refresh', is_friend: isFriend }));
+    }
+    res.json({
+      success: true,
+      // H1.4.10 BACKEND-RECONCILIATION：新增 member_exists 欄位（真機 CASE A
+      // 根因修正）。原本 is_friend 在「member row 不存在」與「member row
+      // 存在但好友狀態 unknown（row.is_friend 為 NULL）」兩種情況下都回傳
+      // null，前端完全無法區分，導致「本地快取仍記得舊會員」時，前端誤以為
+      // backend 目前仍然認識這個人。這裡明確拆開，不影響既有 is_friend 欄位
+      // 語意/型別，是新增欄位，非破壞性變更。不含 raw UID／member_session／
+      // token／PII／secret，只是布林值。
+      member_exists: !!row,
+      is_friend: isFriend,
+      friend_status: friendStatusLabel(isFriend),
+      require_friend: requireFriend,
+      require_follow: requireFriend,
+      meets_requirement: meetsRequirement(requireFriend, isFriend),
+      last_friend_check_at: (row && (row.last_friend_check_at || row.last_friend_check)) || '',
+    });
+  } catch (e) {
+    console.error('[line-member] POST /friend-state error:', e.message);
+    res.status(200).json({ success: false, reason: 'exception' });
+  }
+});
+
+// ══════════════════════════════════════════════════════════════════
+// POST /api/line-member/friend-conflict — H1.4.10 hotfix30-B5-R5.4-FRIEND-LIVE
+// （TASK 5／FRIEND-LIVE-5：backend friend=false 但前端 liff.getFriendship()
+// 這次回報 true 時的稽核紀錄）
+//
+// 不改變 is_friend/friend_status（那是安全判斷用的欄位，只能由 Follow／
+// Unfollow Webhook 或後端自己呼叫 LINE API 驗證後才能變更），只寫一筆
+// append-only 的 line_friend_events／line_member_history 紀錄，供人工／
+// 後續 reverify 排查用。同樣不呼叫 logServerEvent()（不得新增 GA4/Meta 事件）。
+router.post('/friend-conflict', (req, res) => {
+  try {
+    const db = getDb();
+    const storeId = req.storeId;
+    const ip = req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown';
+    if (!checkRateLimit(storeId, `friend-conflict|${ip}`)) {
+      return res.status(429).json({ success: false, reason: 'rate_limited', code: 'RATE_LIMITED' });
+    }
+    const { member_session, client_signal } = req.body || {};
+    if (!member_session || typeof member_session !== 'string') {
+      return res.status(200).json({ success: false, reason: 'missing_member_session' });
+    }
+    const lineUserId = verifyMemberSession(member_session, storeId);
+    if (!lineUserId) {
+      return res.status(200).json({ success: false, reason: 'invalid_session' });
+    }
+    const conflictType = 'backend_false_client_true';
+    if (shouldSkipConflictWrite(storeId, lineUserId, conflictType)) {
+      return res.json({ success: true, data: { logged: false, deduped: true } });
+    }
+    const { applyFriendEvent } = require('../utils/lineFriendSync');
+    const result = applyFriendEvent(db, storeId, lineUserId, {
+      eventType: 'friendship_conflict_detected',
+      source: 'client_liff_reconcile',
+      metadata: { client_signal: (typeof client_signal === 'string' ? client_signal.slice(0, 100) : '') },
+    });
+    res.json({ success: true, data: { logged: true, applied: result.applied } });
+  } catch (e) {
+    console.error('[line-member] POST /friend-conflict error:', e.message);
+    res.status(200).json({ success: false, reason: 'exception' });
+  }
+});
+
+// ══════════════════════════════════════════════════════════════════
+// POST /api/line-member/authoritative-friend-sync — H1.4.10
+// HISTORICAL-FRIEND-FIRST-TOUCH：backfill 早於 POS 會員系統就已加入官方帳號、
+// 但從未進過 LIFF 的歷史好友。Best-effort、opportunistic，絕不阻擋下單。
+//
+// 安全原則：
+//   - 前端只送 LIFF user access token（request 結束即丟棄，不落地）。
+//   - line_user_id／friend 狀態一律由後端親自向 LINE Platform 驗證後才可信，
+//     不接受前端聲稱的 friend=true 或 line_user_id。
+//   - Access Token 絕不寫入 log／DB／response／CRM Timeline。
+//   - store 隔離依 req.storeId（來自 requireStore middleware 的驗證結果），
+//     request body 的 store_id（如果有）僅作路由提示，不被信任。
+//
+// 與既有 Follow/Unfollow Webhook／applyFriendEvent() 的關係：
+//   本 endpoint 只是 applyFriendEvent() 的另一個「事件來源」（source=
+//   'historical_friend_first_touch'），沿用同一份好友狀態 SSOT，不新建
+//   平行的 line_members 寫入邏輯。刻意不使用 utils/lineMemberStats.js 的
+//   upsertMemberProfile()——audit 發現該函式在建立新會員且 is_friend=1 時，
+//   會把 friend_since 設成「這次登入的當下時間」，對正常首次登入是合理的，
+//   但對「早就加了好友、只是現在才第一次進 LIFF」的歷史好友來說，會偽造出
+//   一個錯誤的「剛加入好友」時間。applyFriendEvent() 對
+//   friendship_verify_true 這類事件則刻意不觸碰 friend_since（只有
+//   follow/refollow 事件類型才會），符合需求文件「不得偽造歷史加入時間」。
+router.post('/authoritative-friend-sync', async (req, res) => {
+  try {
+    const db = getDb();
+    const storeId = req.storeId;
+    const ip = req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown';
+    if (!checkRateLimit(storeId, `friend-sync|${ip}`)) {
+      return res.status(429).json({ success: false, friend_verified: false, reason: 'RATE_LIMITED' });
+    }
+
+    const { userAccessToken } = req.body || {};
+    if (!userAccessToken || typeof userAccessToken !== 'string') {
+      return res.status(400).json({ success: false, friend_verified: false, reason: 'TOKEN_MISSING' });
+    }
+
+    const channelId = getSetting(db, storeId, 'line_member_login_channel_id');
+    if (!channelId) {
+      return res.status(400).json({ success: false, friend_verified: false, reason: 'STORE_CONFIG_MISSING' });
+    }
+
+    // ── Step 1：驗證 access token（client_id／scope，絕不信任前端自報）──
+    const { verifyLineAccessToken, getLineProfile, getFriendshipStatus } = require('../utils/lineMemberAuth');
+    const tokenCheck = await verifyLineAccessToken(userAccessToken, channelId);
+    if (!tokenCheck.ok) {
+      // 安全 fallback：一律 400 + 通用 reason，不回傳 LINE 原始回應內容，
+      // 不得因此更新任何 DB 資料。
+      return res.status(400).json({ success: false, friend_verified: false, reason: 'TOKEN_INVALID' });
+    }
+
+    // ── Step 2：取得 authoritative LINE userId（backend 自己向 LINE Platform 要，
+    //    不是前端 liff.getProfile() 回報的值）──────────────────────────
+    const profile = await getLineProfile(userAccessToken);
+    if (!profile.ok) {
+      return res.status(200).json({ success: false, friend_verified: false, reason: 'LINE_API_UNAVAILABLE' });
+    }
+    const lineUserId = profile.userId;
+
+    // ── 已經 friend=true：不重複打 LINE Friendship API，省 quota ─────
+    const existing = db.get('SELECT is_friend FROM line_members WHERE store_id=? AND line_user_id=?', [storeId, lineUserId]);
+    const existingIsFriend = existing ? (existing.is_friend === 1 ? true : existing.is_friend === 0 ? false : null) : null;
+    if (existingIsFriend === true) {
+      return res.json({ success: true, friend_verified: true, source: 'backend_current' });
+    }
+
+    // ── Step 3：向 LINE Friendship API 驗證（同一顆已驗證過的 access token）──
+    const friendResult = await getFriendshipStatus(userAccessToken);
+    if (!friendResult.ok) {
+      // Timeout／5xx／invalid：fail-open，不建立 historical friend，不阻擋下單。
+      return res.status(200).json({ success: false, friend_verified: false, reason: 'LINE_API_UNAVAILABLE' });
+    }
+
+    const { applyFriendEvent } = require('../utils/lineFriendSync');
+
+    if (friendResult.is_friend === true) {
+      // 建立／補齊 member（applyFriendEvent 本身處理「不存在就建立最小 row」、
+      // 「row 存在但 unknown 就更新，不重建」兩種情況，且不偽造 friend_since）。
+      let applied;
+      try {
+        applied = applyFriendEvent(db, storeId, lineUserId, {
+          eventType: 'friendship_verify_true',
+          source: 'historical_friend_first_touch',
+          displayName: profile.displayName,
+          pictureUrl: profile.pictureUrl,
+          metadata: { trigger: 'historical_first_touch' },
+        });
+      } catch (raceErr) {
+        // 併發競態：另一個同時進來的請求已經先建立了這筆 row（UNIQUE
+        // constraint），視為冪等成功，不視為錯誤。
+        applied = { applied: true, raced: true };
+      }
+      return res.json({ success: true, friend_verified: true, source: 'line_platform_verified' });
+    }
+
+    // friendFlag === false：保守處理，不自動創造「已封鎖」事件。
+    if (!existing) {
+      // POS 本來就沒有這個人的資料，且確認不是好友 → 不建立任何 row。
+      return res.json({ success: true, friend_verified: false, reason: 'NOT_FRIEND' });
+    }
+    if (existingIsFriend === null) {
+      // 既有 row 但好友狀態 unknown → 只更新 last_friend_check，不寫任何
+      // 好友狀態轉換事件（不經過 applyFriendEvent，避免誤觸發狀態變更語意）。
+      const nowStr = new Date().toISOString().slice(0, 19).replace('T', ' ');
+      db.run('UPDATE line_members SET last_friend_check=?, last_friend_check_at=? WHERE store_id=? AND line_user_id=?',
+        [nowStr, nowStr, storeId, lineUserId]);
+      return res.json({ success: true, friend_verified: false, reason: 'NOT_FRIEND' });
+    }
+    // existingIsFriend === false 或衝突（DB 之前是 true，這裡不會走到此分支，
+    // 因為上面 existingIsFriend===true 已經 early-return）：都不是真正的
+    // conflict（DB 本來就不是 true），保守只記稽核、不改狀態。
+    applyFriendEvent(db, storeId, lineUserId, {
+      eventType: 'friendship_conflict_detected',
+      source: 'historical_friend_first_touch',
+      metadata: { trigger: 'historical_first_touch' },
+    });
+    return res.json({ success: true, friend_verified: false, reason: 'FRIENDSHIP_CONFLICT' });
+  } catch (e) {
+    console.error('[line-member] POST /authoritative-friend-sync error:', e.message);
+    // Fail-open：任何未預期例外都不得讓下單流程受影響。
+    res.status(200).json({ success: false, friend_verified: false, reason: 'LINE_API_UNAVAILABLE' });
   }
 });
 

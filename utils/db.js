@@ -3,21 +3,133 @@ const initSqlJs = require('sql.js');
 const fs = require('fs');
 const path = require('path');
 
-const DB_PATH = path.join(__dirname, '../data/pos.db');
+// fix18-10-hotfix30-B5-R5.4-G1.6-GA4-H1: allow overriding the DB file path via
+// env var so QA harnesses can point at an isolated temp DB while still
+// exercising the real production db.js module (no behavior change when the
+// env var is unset — default path is unchanged).
+const DB_PATH = process.env.POS_DB_PATH || path.join(__dirname, '../data/pos.db');
 const dataDir = path.join(__dirname, '../data');
 if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir, { recursive: true });
+// R54.4-MBV2：POS_DB_PATH 指向的目錄（例如掛載的 Volume 子目錄）不存在時先建立，
+// 否則寫入會失敗。只建立目錄，不改變 DB 路徑的解析規則。
+try { fs.mkdirSync(path.dirname(DB_PATH), { recursive: true }); } catch {}
+
+// R54.4-MBV2：持久化稽核用的啟動資訊（不改變任何既有行為）。
+// 注意：.env.example 列有 DB_PATH，但程式自始只讀取 POS_DB_PATH；這裡只「偵測並警告」，
+// 刻意不自動改用 DB_PATH——否則正式站部署後會突然改讀另一個檔案。
+const storageBootInfo = {
+  dbPath: DB_PATH,
+  configuredBy: process.env.POS_DB_PATH ? 'POS_DB_PATH' : 'default',
+  legacyDbPathEnvIgnored: !!(process.env.DB_PATH && !process.env.POS_DB_PATH && path.resolve(process.env.DB_PATH) !== path.resolve(DB_PATH)),
+  existedAtBoot: null, bootSizeBytes: null, bootedAt: null,
+};
+if (storageBootInfo.legacyDbPathEnvIgnored) {
+  console.warn('[db] STORAGE_WARNING: 環境變數 DB_PATH 已設定但不會被使用；實際資料庫路徑由 POS_DB_PATH 決定（未設定時為程式目錄 data/pos.db）。');
+}
+function getStorageInfo() { return { ...storageBootInfo }; }
 
 let wrappedDb = null;
 
-function wrap(sqlDb) {
+// ── R44.2F：durable persistence（atomic file replace）──────────────────────
+// 舊 save() 直接 writeFileSync 覆寫正式 DB 檔且吞掉錯誤（partial write 可能留下壞檔、
+// 失敗時 memory 已改而 disk 沒改）。以下 API 一律：同目錄 temp file → 寫滿 → fsync →
+// atomic rename → best-effort fsync parent dir；任一步失敗：清 temp、throw、正式檔不動。
+class DurableCommitError extends Error {
+  constructor() { super('STORAGE_UNAVAILABLE'); this.name = 'DurableCommitError'; this.code = 'DURABLE_COMMIT_FAILED'; }
+}
+function isDurableError(e) { return !!(e && e.code === 'DURABLE_COMMIT_FAILED'); }
+
+const TMP_PREFIX_RE = (base) => new RegExp('^\\.' + base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\.tmp-\\d+-\\d+-[a-z0-9]{6}$');
+const durabilityMetrics = { dirFsyncWarnings: 0 }; // 觀測用計數：rename 之後 parent-dir fsync 失敗次數
+
+// R44.2F.1 commit point 語意：
+//   - atomic rename 之前的任何失敗 → mutation 未 commit（呼叫端 restore memory、disk 舊版不動、throw）。
+//   - atomic rename 成功 → disk 可見版本已切換＝commit point；之後 parent-dir fsync 失敗只記 durability warning，
+//     不 throw、不 restore（否則 memory 舊／disk 新 分裂，且會誘導 client 重試已成功的 mutation）。
+//     誠實限制：此時無法保證「突然斷電」後 directory entry 已持久化。
+function durableWriteFile(filePath, bytes) {
+  const dir = path.dirname(filePath);
+  const tmp = path.join(dir, `.${path.basename(filePath)}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8).padEnd(6, '0')}`);
+  let mode = 0o644;
+  try { mode = fs.statSync(filePath).mode & 0o777; } catch {}
+  let fd = null;
+  try {
+    fd = fs.openSync(tmp, 'wx', mode);
+    try { fs.fchmodSync(fd, mode); } catch {}
+    let off = 0;
+    while (off < bytes.length) {
+      const n = fs.writeSync(fd, bytes, off, bytes.length - off);
+      if (!(n > 0)) throw new Error('short write');
+      off += n;
+    }
+    fs.fsyncSync(fd);
+    fs.closeSync(fd); fd = null;
+    fs.renameSync(tmp, filePath); // commit point：atomic replace
+  } catch (e) {
+    if (fd !== null) { try { fs.closeSync(fd); } catch {} }
+    try { fs.unlinkSync(tmp); } catch {}
+    throw e;
+  }
+  try { const dfd = fs.openSync(dir, 'r'); try { fs.fsyncSync(dfd); } finally { fs.closeSync(dfd); } }
+  catch (we) { durabilityMetrics.dirFsyncWarnings++; console.warn('[db] DURABILITY_WARNING: rename committed but parent-directory fsync failed (power-loss durability of the directory entry not guaranteed):', we && we.code || 'unknown'); }
+}
+
+// 啟動時只清除「本 helper 自己」的殘留 temp（嚴格 prefix＋pid-timestamp-6碼格式），不使用寬泛 glob。
+function cleanupStaleDurableTemps(filePath) {
+  const dir = path.dirname(filePath), re = TMP_PREFIX_RE(path.basename(filePath));
+  let removed = 0;
+  try { for (const f of fs.readdirSync(dir)) { if (re.test(f)) { try { fs.unlinkSync(path.join(dir, f)); removed++; } catch {} } } } catch {}
+  return removed;
+}
+
+function wrap(sqlDb, SQL) {
   const save = () => {
     try {
       fs.writeFileSync(DB_PATH, Buffer.from(sqlDb.export()));
     } catch(e) { console.error('DB save error:', e.message); }
   };
 
-  return {
-    _db: sqlDb, _save: save,
+  let txActive = false;
+  // 以 checkpoint bytes 重建 live DB 並 swap（singleton wrapper 不變；所有 method 都經由 closure 的 sqlDb）。
+  const restoreFromCheckpoint = (checkpoint) => {
+    const restored = new SQL.Database(checkpoint);
+    const old = sqlDb;
+    sqlDb = restored; obj._db = restored;
+    try { old.close(); } catch {}
+  };
+  // runDurableTransaction(work)：work 必須是同步函式（不得 await／回傳 Promise）。
+  // 契約：BEGIN → work → COMMIT → durable file write 全部成功才算成功；
+  // 任一步失敗：memory 與 disk 都回到 before-state（disk 從未被替換；memory 依 checkpoint 還原），
+  // 並 throw（persistence 失敗 throw DurableCommitError，訊息固定、不含 path／SQL）。
+  const runDurableTransaction = (work) => {
+    if (typeof work !== 'function') throw new Error('work must be a function');
+    if (txActive) throw new Error('nested durable transaction');
+    txActive = true;
+    try {
+      const checkpoint = sqlDb.export(); // 必須在 BEGIN 前（export 會重開 DB，交易中呼叫會毀掉 transaction）
+      let result;
+      try {
+        obj._db.run('BEGIN');
+        result = work(obj);
+        if (result && typeof result.then === 'function') throw new Error('durable transaction work must be synchronous');
+        obj._db.run('COMMIT');
+      } catch (e) {
+        try { obj._db.run('ROLLBACK'); } catch { restoreFromCheckpoint(checkpoint); }
+        throw e;
+      }
+      try {
+        durableWriteFile(DB_PATH, Buffer.from(obj._db.export()));
+      } catch (e) {
+        console.error('[db] durable commit failed, restoring checkpoint:', e && e.message);
+        restoreFromCheckpoint(checkpoint);
+        throw new DurableCommitError();
+      }
+      return result;
+    } finally { txActive = false; }
+  };
+
+  const obj = {
+    _db: sqlDb, _save: save, runDurableTransaction, 
 
     exec(sql) { sqlDb.run(sql); save(); },
 
@@ -67,6 +179,7 @@ function wrap(sqlDb) {
       };
     }
   };
+  return obj;
 }
 
 function getDb() {
@@ -77,11 +190,16 @@ function getDb() {
 async function initDb() {
   if (wrappedDb) return wrappedDb;
   const SQL = await initSqlJs();
+  storageBootInfo.existedAtBoot = fs.existsSync(DB_PATH);
+  try { storageBootInfo.bootSizeBytes = storageBootInfo.existedAtBoot ? fs.statSync(DB_PATH).size : 0; } catch {}
+  storageBootInfo.bootedAt = new Date().toISOString();
+  if (!storageBootInfo.existedAtBoot) console.warn('[db] STORAGE_NOTICE: 啟動時資料庫檔不存在，將以空資料庫啟動（請確認持久化 Volume 是否正確掛載）。');
   const sqlDb = fs.existsSync(DB_PATH)
     ? new SQL.Database(fs.readFileSync(DB_PATH))
     : new SQL.Database();
 
-  wrappedDb = wrap(sqlDb);
+  cleanupStaleDurableTemps(DB_PATH); // R44.2F.1：只清本 helper 自己 prefix 的殘留 temp
+  wrappedDb = wrap(sqlDb, SQL);
   initTables(wrappedDb);
   return wrappedDb;
 }
@@ -171,6 +289,17 @@ function initTables(w) {
     'ALTER TABLE products ADD COLUMN line_sold_out INTEGER DEFAULT 0',
     'ALTER TABLE products ADD COLUMN sale_status TEXT DEFAULT \'available\'',
     'ALTER TABLE products ADD COLUMN sold_out_until TEXT DEFAULT ""',
+    // R44.2F.3A-2 稽核發現：utils/popupCheckout.js 的 fresh-authority
+    // reconcile 查詢明確引用 line_takeout_enabled／line_delivery_enabled
+    // 這兩個欄位，但從未被實際 migrate 過——只要真的走到那條 SELECT 就會
+    // 拋出「no such column」。standard 訂單路徑是用「SELECT * 之後 JS 端
+    // ?? 1 fallback」讀這兩個欄位，不會踩到這個問題，這也是為什麼主要的
+    // popup checkout suite（1445 條斷言）從未抓到——它從未真正走到 popup
+    // restore 的 reconcile 路徑。這裡用既有的 idempotent migration 陣列
+    // 補上，default=1（未設定視為「啟用」，跟其他地方既有的 JS fallback
+    // 語意一致，不是新發明的預設值）。
+    'ALTER TABLE products ADD COLUMN line_takeout_enabled INTEGER DEFAULT 1',
+    'ALTER TABLE products ADD COLUMN line_delivery_enabled INTEGER DEFAULT 1',
     'ALTER TABLE products ADD COLUMN auto_restore_next_day INTEGER DEFAULT 1',
     'ALTER TABLE products ADD COLUMN line_category_id INTEGER DEFAULT 0',
     'ALTER TABLE products ADD COLUMN product_barcode TEXT DEFAULT ""',
@@ -200,7 +329,7 @@ function initTables(w) {
     ['line_preorder_high_threshold', 'INTEGER DEFAULT 10'],
   ];
   try {
-    const _existCols = w._db.all('PRAGMA table_info(products)').map(r => r.name);
+    const _existCols = w.all('PRAGMA table_info(products)').map(r => r.name);
     let _added = 0;
     for (const [col, def] of _preorderColDefs) {
       if (!_existCols.includes(col)) {
@@ -579,6 +708,21 @@ function initTables(w) {
     // fix18-10-hotfix23-E：LINE 會員入口 —— 訂單會員綁定（未登入訂單維持空字串，不影響
     // 既有訂單；沿用專案既有「try/catch ALTER TABLE」safe migration 慣例，可重複執行）
     'ALTER TABLE orders ADD COLUMN line_user_id TEXT DEFAULT ""',
+    // H1.4.12 Phase 3C R34：標準 LINE 訂單建立當下就把「這張訂單消耗的是
+    // line_quota_sold 還是 line_preorder_sold」明確記下來，cancel/void
+    // 從此不用再從 persisted pickup_time 字串猜。只允許 'quota'／
+    // 'preorder'／NULL 三種值；NULL 代表「非標準 LINE 訂單，或既有 legacy
+    // 資料尚未／無法安全判定」，絕對不能預設成 'quota'。不對外公開 API。
+    'ALTER TABLE orders ADD COLUMN line_counter_bucket TEXT DEFAULT NULL',
+    // H1.4.12 Phase 3C R42：只知道「這張訂單占用 quota 還是 preorder」
+    // （line_counter_bucket）還不夠——同一張訂單可能混合「quota-enabled」
+    // 與「quota-disabled」商品，取消時如果對 order.items 裡每一項都無條件
+    // 扣，會錯誤地把從未真正被扣過的商品也一起扣掉（phantom decrement，
+    // 已用真實混合商品訂單重現）。這裡另外記下「建立當下、逐商品」真正
+    // 讓 counter 增加的 product_id/qty 快照，取消/作廢時只依這份快照
+    // 精確恢復，不重新用 order.items 或當前商品設定去猜。只允許 NULL 或
+    // 合法 JSON 陣列字串。
+    'ALTER TABLE orders ADD COLUMN line_counter_allocation_snapshot TEXT DEFAULT NULL',
   ];
   orderMigrations.forEach(sql => { try { w._db.run(sql); w._save(); } catch {} });
 
@@ -1170,14 +1314,19 @@ function initTables(w) {
   try { w._db.run('ALTER TABLE orders ADD COLUMN delivery_lng TEXT DEFAULT ""'); w._save(); } catch {}
   try { w._db.run('ALTER TABLE orders ADD COLUMN delivery_distance_km REAL DEFAULT 0'); w._save(); } catch {}
   try { w._db.run('ALTER TABLE orders ADD COLUMN delivery_maps_url TEXT DEFAULT ""'); w._save(); } catch {}
+  // ── C3：距離級距滿額免運 metadata（非破壞性新增；欄位已存在時 catch 吞掉即可，
+  // 不重建 orders 表、不改變既有 delivery_fee 欄位語意——delivery_fee 依然只存
+  // 最終實收外送費，delivery_fee_meta 是額外的 JSON 明細快照，供後台顯示用）──
+  try { w._db.run('ALTER TABLE orders ADD COLUMN delivery_fee_meta TEXT DEFAULT ""'); w._save(); } catch {}
   // delivery_address & delivery_fee 已在 orderMigrations 中，不重複新增
 
-  // ── fix18-06：settings seed（外送距離費率設定）──────────
-  const deliveryFeeRulesDefault = JSON.stringify([
-    { max_km: 3, fee: 50 },
-    { max_km: 5, fee: 80 },
-    { max_km: 7, fee: 120 },
-  ]);
+  // ── fix18-06 → C3：settings seed（外送距離費率設定）──────────
+  // C3：新店/尚未設定過規則的店，預設改用新版「距離級距＋各級距獨立滿額免運」schema
+  // （需求文件三）。這裡沿用既有 deliverySeeds.forEach()「只在 key 完全不存在時才寫入」
+  // 的邏輯（見下方 if (!existing)），因此绝不會覆蓋任何已經設定過規則的既有店家；
+  // 「套用建議級距」按鈕（後台 UI）使用同一份預設值，見 DELIVERY_FEE_SUGGESTED_RULES。
+  const DELIVERY_FEE_SUGGESTED_RULES = require('./deliveryFeeSuggestedRules');
+  const deliveryFeeRulesDefault = JSON.stringify(DELIVERY_FEE_SUGGESTED_RULES);
   const deliverySeeds = [
     ['store_address',                 ''],
     ['store_lat',                     ''],
@@ -1521,6 +1670,307 @@ function initTables(w) {
   } catch(e) { console.warn('[DB] analytics_events identity/channel index:', e.message); }
 
   // ══════════════════════════════════════════════════════════════════
+  // ── fix18-10-hotfix30-B5-R5.1-A：Geo Intelligence — Geo Data Foundation ──
+  // safe migration：同上一段 identity/channel 欄位的慣例——只用 PRAGMA
+  // table_info 檢查後的 ALTER TABLE ADD COLUMN，絕不 DROP／重建
+  // analytics_events，不新增平行的第二套事件系統。舊資料列這些欄位一律是
+  // NULL，讀取端一律當作 geo_source='unknown' / geo_confidence='unknown' /
+  // geo_resolution='unknown' 處理（見 utils/geoConstants.js UNKNOWN_GEO 與
+  // utils/analyticsLog.js insertEvent()）。
+  //
+  // 決策記錄（十六、資料庫與索引 — 「metadata 擴充 vs 新增專用 dimension
+  // table」）：本輪選擇在 analytics_events / orders 上直接擴充欄位，不建立
+  // analytics_geo_dimensions 平行表。理由：(1) 這批欄位都是低基數字串
+  // （縣市/區/來源/信心/距離帶），不是需要另外正規化的長文字或高頻寫入的
+  // 巢狀結構；(2) 直接擴充可用既有的 (store_id, created_at) 系列索引查詢
+  // 模式，不需額外 JOIN；(3) 完全比照 hotfix24-A3 identity/channel 欄位已
+  // 驗證過的 safe-migration 慣例，回滾方式相同（欄位保留、忽略即可）。
+  // 若未來查詢量證明需要專用表，可再評估、不影響本輪。
+  // ══════════════════════════════════════════════════════════════════
+  const _geoColDefs = [
+    ['geo_country',       'TEXT'],
+    ['geo_region',        'TEXT'],
+    ['geo_city',          'TEXT'],
+    ['geo_district',      'TEXT'],
+    ['geo_postal_code',   'TEXT'],
+    ['geo_source',        'TEXT'],
+    ['geo_confidence',    'TEXT'],
+    ['geo_resolution',    'TEXT'],
+    ['geo_distance_km',   'REAL'],
+    ['geo_distance_band', 'TEXT'],
+    ['geo_delivery_zone', 'TEXT'],
+  ];
+  try {
+    const _aeGeoExistCols = w.all('PRAGMA table_info(analytics_events)').map(r => r.name);
+    let _aeGeoAdded = 0;
+    for (const [col, def] of _geoColDefs) {
+      if (!_aeGeoExistCols.includes(col)) {
+        try {
+          w._db.run(`ALTER TABLE analytics_events ADD COLUMN ${col} ${def}`);
+          w._save();
+          _aeGeoAdded++;
+          console.log(`[DB] ✅ analytics_events 補建 Geo 欄位: ${col}`);
+        } catch (e2) {
+          console.error(`[DB] ❌ analytics_events Geo 欄位補建失敗 ${col}:`, e2.message);
+        }
+      }
+    }
+    if (_aeGeoAdded === 0) console.log('[DB] ✅ analytics_events Geo 欄位均已存在');
+  } catch (e) {
+    console.error('[DB] ❌ PRAGMA table_info(analytics_events) (geo) 失敗:', e.message);
+  }
+  try {
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_analytics_store_district_created ON analytics_events(store_id, geo_district, created_at)');
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_analytics_store_geosource_created ON analytics_events(store_id, geo_source, created_at)');
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_analytics_store_distanceband_created ON analytics_events(store_id, geo_distance_band, created_at)');
+    w._save();
+  } catch(e) { console.warn('[DB] analytics_events geo index:', e.message); }
+
+  // orders 表：履約區域（正式外送/宅配地址解析結果），與上面 analytics_events
+  // 的 Visitor Geo 完全分開的欄位（避免二者混用），供 R5.1-B 履約區域分析／
+  // 距離分析直接讀取，不必每次查詢重新解析地址字串。
+  const _orderGeoColDefs = [
+    ['fulfillment_geo_city',       'TEXT'],
+    ['fulfillment_geo_district',   'TEXT'],
+    ['fulfillment_geo_source',     'TEXT'],
+    ['fulfillment_geo_confidence', 'TEXT'],
+    ['fulfillment_geo_resolution', 'TEXT'],
+    ['fulfillment_distance_band',  'TEXT'],
+  ];
+  try {
+    const _ordersGeoExistCols = w.all('PRAGMA table_info(orders)').map(r => r.name);
+    let _ordersGeoAdded = 0;
+    for (const [col, def] of _orderGeoColDefs) {
+      if (!_ordersGeoExistCols.includes(col)) {
+        try {
+          w._db.run(`ALTER TABLE orders ADD COLUMN ${col} ${def}`);
+          w._save();
+          _ordersGeoAdded++;
+          console.log(`[DB] ✅ orders 補建 Geo 欄位: ${col}`);
+        } catch (e2) {
+          console.error(`[DB] ❌ orders Geo 欄位補建失敗 ${col}:`, e2.message);
+        }
+      }
+    }
+    if (_ordersGeoAdded === 0) console.log('[DB] ✅ orders Geo 欄位均已存在');
+  } catch (e) {
+    console.error('[DB] ❌ PRAGMA table_info(orders) (geo) 失敗:', e.message);
+  }
+  try {
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_orders_store_fulfillment_district ON orders(store_id, fulfillment_geo_district, created_at)');
+    w._save();
+  } catch(e) { console.warn('[DB] orders fulfillment geo index:', e.message); }
+
+  // ══════════════════════════════════════════════════════════════════
+  // ── fix18-10-hotfix30-B5-R5.1-B：Geo Event Wiring — Schema 補強 ──────
+  // 向後相容加法修正，不 DROP／不重建／不刪除 R5.1-A 已建立的任何欄位
+  // （見需求文件三）。新增：
+  //   geo_context — 這筆 Geo 代表的用途（visitor/fulfillment/shipping/gps/
+  //                 unknown），跟 geo_source（資料怎麼來）是不同維度。
+  //   geo_version — Geo 解析邏輯版本號，供未來升級時分辨資料版本；
+  //                 舊資料（R5.1-A 已寫入、沒有這個欄位時的資料）一律是
+  //                 NULL，讀取端統一用 utils/geoConstants.js
+  //                 normalizeGeoVersion() 視為版本 1，不強制回填。
+  // ══════════════════════════════════════════════════════════════════
+  const _geoContextColDefs = [
+    ['geo_context', 'TEXT'],
+    ['geo_version', 'INTEGER'],
+  ];
+  try {
+    const _aeCtxExistCols = w.all('PRAGMA table_info(analytics_events)').map(r => r.name);
+    let _aeCtxAdded = 0;
+    for (const [col, def] of _geoContextColDefs) {
+      if (!_aeCtxExistCols.includes(col)) {
+        try {
+          w._db.run(`ALTER TABLE analytics_events ADD COLUMN ${col} ${def}`);
+          w._save();
+          _aeCtxAdded++;
+          console.log(`[DB] ✅ analytics_events 補建 Geo Context 欄位: ${col}`);
+        } catch (e2) {
+          console.error(`[DB] ❌ analytics_events Geo Context 欄位補建失敗 ${col}:`, e2.message);
+        }
+      }
+    }
+    if (_aeCtxAdded === 0) console.log('[DB] ✅ analytics_events Geo Context 欄位均已存在');
+  } catch (e) {
+    console.error('[DB] ❌ PRAGMA table_info(analytics_events) (geo context) 失敗:', e.message);
+  }
+  try {
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_analytics_store_geocontext_created ON analytics_events(store_id, geo_context, created_at)');
+    w._save();
+  } catch(e) { console.warn('[DB] analytics_events geo_context index:', e.message); }
+
+  // ══════════════════════════════════════════════════════════════════
+  // ── fix18-10-hotfix30-B5-R5.1-D：Visitor Geo Provider × Taiwan District
+  //    Heatmap — geo_accuracy 欄位 ──────────────────────────────────────
+  // safe migration，同上方所有 Geo 欄位同一慣例：只用 PRAGMA table_info 檢查
+  // 後 ALTER TABLE ADD COLUMN，絕不 DROP／重建 analytics_events。舊資料一律
+  // NULL，讀取端當作 geo_accuracy='unknown' 處理（見 geoConstants.js
+  // UNKNOWN_GEO）。geo_accuracy 跟既有 geo_confidence／geo_resolution 是不同
+  // 維度（見需求文件十三、geoConstants.js GEO_ACCURACY 註解），不合併欄位。
+  // ══════════════════════════════════════════════════════════════════
+  try {
+    const _aeAccExistCols = w.all('PRAGMA table_info(analytics_events)').map(r => r.name);
+    if (!_aeAccExistCols.includes('geo_accuracy')) {
+      try {
+        w._db.run('ALTER TABLE analytics_events ADD COLUMN geo_accuracy TEXT');
+        w._save();
+        console.log('[DB] ✅ analytics_events 補建欄位: geo_accuracy');
+      } catch (e2) {
+        console.error('[DB] ❌ analytics_events 補建失敗 geo_accuracy:', e2.message);
+      }
+    } else {
+      console.log('[DB] ✅ analytics_events geo_accuracy 欄位已存在');
+    }
+  } catch (e) {
+    console.error('[DB] ❌ PRAGMA table_info(analytics_events) (geo_accuracy) 失敗:', e.message);
+  }
+
+  // ══════════════════════════════════════════════════════════════════
+  // ── fix18-10-hotfix30-B5-R5.1-D1：Visitor Geo Data Foundation ────────
+  // geo_provider — 哪一個 Provider 解析出這筆 Visitor Geo（例如 'ipapi'），
+  // 供 Provider Status／Cart Geo Attribution 顯示「Geo 來源」使用，跟
+  // geo_source（IP 推定 vs 正式地址，資料怎麼來的大分類）是不同維度，也跟
+  // geo_confidence/geo_resolution/geo_accuracy 不同（那些是「解析到多細」，
+  // 這個是「誰解析的」）。同一套安全 migration 慣例，不需要額外索引
+  // （見需求文件十一：本輪不需要為 geo_accuracy 單獨新增索引，同理套用在
+  // geo_provider——目前查詢量不需要，未來若證明需要可再評估）。
+  // ══════════════════════════════════════════════════════════════════
+  try {
+    const _aeProvExistCols = w.all('PRAGMA table_info(analytics_events)').map(r => r.name);
+    if (!_aeProvExistCols.includes('geo_provider')) {
+      try {
+        w._db.run('ALTER TABLE analytics_events ADD COLUMN geo_provider TEXT');
+        w._save();
+        console.log('[DB] ✅ analytics_events 補建欄位: geo_provider');
+      } catch (e2) {
+        console.error('[DB] ❌ analytics_events 補建失敗 geo_provider:', e2.message);
+      }
+    } else {
+      console.log('[DB] ✅ analytics_events geo_provider 欄位已存在');
+    }
+  } catch (e) {
+    console.error('[DB] ❌ PRAGMA table_info(analytics_events) (geo_provider) 失敗:', e.message);
+  }
+
+  // ══════════════════════════════════════════════════════════════════
+  // ── fix18-10-hotfix30-B5-R5.2-A：Taiwan Administrative Area Intelligence ──
+  // geo_county_code / geo_subdivision_code —— 官方行政區代碼（見
+  // data/taiwan-administrative-areas.json / utils/taiwanGeoNormalize.js）。
+  // 同一套安全 migration 慣例：只用 PRAGMA table_info 檢查後 ALTER TABLE ADD
+  // COLUMN，絕不 DROP／重建。舊資料一律 NULL，查詢端用 read-time
+  // normalization（resolveTaiwanAdministrativeArea() 對 geo_city/geo_district
+  // 現算）回推county/subdivision，不強制回填舊資料（見需求文件九）。
+  // 本輪不為這兩個新欄位另外建索引——縣市/鄉鎮市區彙總目前資料量不需要，
+  // 且大多數彙總仍是 read-time normalize 現算，不是直接對這兩欄位做
+  // WHERE/GROUP BY（未來若查詢量證明需要，可再評估）。
+  // ══════════════════════════════════════════════════════════════════
+  const _geoCodeColDefs = [
+    ['geo_county_code', 'TEXT'],
+    ['geo_subdivision_code', 'TEXT'],
+  ];
+  try {
+    const _aeCodeExistCols = w.all('PRAGMA table_info(analytics_events)').map(r => r.name);
+    let _aeCodeAdded = 0;
+    for (const [col, def] of _geoCodeColDefs) {
+      if (!_aeCodeExistCols.includes(col)) {
+        try {
+          w._db.run(`ALTER TABLE analytics_events ADD COLUMN ${col} ${def}`);
+          w._save();
+          _aeCodeAdded++;
+          console.log(`[DB] ✅ analytics_events 補建欄位: ${col}`);
+        } catch (e2) {
+          console.error(`[DB] ❌ analytics_events 補建失敗 ${col}:`, e2.message);
+        }
+      }
+    }
+    if (_aeCodeAdded === 0) console.log('[DB] ✅ analytics_events geo_county_code/geo_subdivision_code 欄位均已存在');
+  } catch (e) {
+    console.error('[DB] ❌ PRAGMA table_info(analytics_events) (geo county/subdivision code) 失敗:', e.message);
+  }
+
+  // orders 表：履約行政區官方代碼（與上面 analytics_events 的 Visitor/Acquisition
+  // 代碼完全分開，比照既有 fulfillment_geo_city/fulfillment_geo_district 慣例）。
+  const _orderCodeColDefs = [
+    ['fulfillment_geo_county_code', 'TEXT'],
+    ['fulfillment_geo_subdivision_code', 'TEXT'],
+  ];
+  try {
+    const _ordersCodeExistCols = w.all('PRAGMA table_info(orders)').map(r => r.name);
+    let _ordersCodeAdded = 0;
+    for (const [col, def] of _orderCodeColDefs) {
+      if (!_ordersCodeExistCols.includes(col)) {
+        try {
+          w._db.run(`ALTER TABLE orders ADD COLUMN ${col} ${def}`);
+          w._save();
+          _ordersCodeAdded++;
+          console.log(`[DB] ✅ orders 補建欄位: ${col}`);
+        } catch (e2) {
+          console.error(`[DB] ❌ orders 補建失敗 ${col}:`, e2.message);
+        }
+      }
+    }
+    if (_ordersCodeAdded === 0) console.log('[DB] ✅ orders geo_county_code/geo_subdivision_code 欄位均已存在');
+  } catch (e) {
+    console.error('[DB] ❌ PRAGMA table_info(orders) (geo county/subdivision code) 失敗:', e.message);
+  }
+
+  // ══════════════════════════════════════════════════════════════════
+  // ── fix18-10-hotfix30-B5-R5.2-A Stage 9：Business Area Reserved Fields ──
+  // 商圈欄位「只保留 DB 欄位」，本輪刻意不做任何商圈判定／統計／API／UI
+  // （見需求文件 Stage 9 開頭：避免後續版本再做破壞性 migration，先把欄位
+  // 佔好位置）。四個欄位全部 nullable、預設 NULL，本輪程式碼裡沒有任何一處
+  // 會寫入非 NULL 值——之後如果要做「自動判斷商圈」的功能，屆時再另外開一輪
+  // 需求規格，這裡不預先假設判定邏輯長什麼樣子。
+  //
+  // 同一套安全 migration 慣例：只用 PRAGMA table_info 檢查後 ALTER TABLE ADD
+  // COLUMN，絕不 DROP／重建、不改 PRIMARY KEY／INDEX／UNIQUE／FOREIGN KEY／
+  // 既有欄位 DEFAULT。四個欄位獨立檢查，不假設「全有或全無」（可能只補齊
+  // 其中缺的那幾個）。
+  // ══════════════════════════════════════════════════════════════════
+  try {
+    const _aeBizExistCols = w.all('PRAGMA table_info(analytics_events)').map(r => r.name);
+    const _aeBizCols = [['business_area_code', 'TEXT DEFAULT NULL'], ['business_area_name', 'TEXT DEFAULT NULL']];
+    let _aeBizAdded = 0;
+    for (const [col, def] of _aeBizCols) {
+      if (!_aeBizExistCols.includes(col)) {
+        try {
+          w._db.run(`ALTER TABLE analytics_events ADD COLUMN ${col} ${def}`);
+          w._save();
+          _aeBizAdded++;
+          console.log(`[DB] ✅ analytics_events 補建欄位（保留，未使用）: ${col}`);
+        } catch (e2) {
+          console.error(`[DB] ❌ analytics_events 補建失敗 ${col}:`, e2.message);
+        }
+      }
+    }
+    if (_aeBizAdded === 0) console.log('[DB] ✅ analytics_events business_area_code/business_area_name 欄位均已存在');
+  } catch (e) {
+    console.error('[DB] ❌ PRAGMA table_info(analytics_events) (business area) 失敗:', e.message);
+  }
+
+  try {
+    const _ordersBizExistCols = w.all('PRAGMA table_info(orders)').map(r => r.name);
+    const _ordersBizCols = [['business_area_code', 'TEXT DEFAULT NULL'], ['business_area_name', 'TEXT DEFAULT NULL']];
+    let _ordersBizAdded = 0;
+    for (const [col, def] of _ordersBizCols) {
+      if (!_ordersBizExistCols.includes(col)) {
+        try {
+          w._db.run(`ALTER TABLE orders ADD COLUMN ${col} ${def}`);
+          w._save();
+          _ordersBizAdded++;
+          console.log(`[DB] ✅ orders 補建欄位（保留，未使用）: ${col}`);
+        } catch (e2) {
+          console.error(`[DB] ❌ orders 補建失敗 ${col}:`, e2.message);
+        }
+      }
+    }
+    if (_ordersBizAdded === 0) console.log('[DB] ✅ orders business_area_code/business_area_name 欄位均已存在');
+  } catch (e) {
+    console.error('[DB] ❌ PRAGMA table_info(orders) (business area) 失敗:', e.message);
+  }
+
+  // ══════════════════════════════════════════════════════════════════
   // ── fix18-10-hotfix23-E：LINE 會員入口 × LIFF 登入 × 好友狀態綁定 ──────
   // 原則同 Hotfix23-A：safe migration，只用 CREATE TABLE IF NOT EXISTS /
   // CREATE INDEX IF NOT EXISTS，全新獨立資料表，不影響既有 POS / Android /
@@ -1677,6 +2127,26 @@ function initTables(w) {
     "ALTER TABLE line_cart_handoff_tokens ADD COLUMN created_user_agent TEXT DEFAULT ''",
     "ALTER TABLE line_cart_handoff_tokens ADD COLUMN bound_at TEXT DEFAULT ''",
     "ALTER TABLE line_cart_handoff_tokens ADD COLUMN opened_at TEXT DEFAULT ''",
+    // H1.4.10 Phase 4B（需求文件二十）：additive 補上 purpose 欄位，safe
+    // migration，預設 'checkout' 保證既有 row／既有查詢（webhook「我要結帳
+    // CART-XXXXXX」流程）完全不受影響。新增值 'recovery_resume' 供 Recovery
+    // Push 內的安全連結使用（見 utils/lineCheckoutHandoff.js 新增的
+    // createRecoveryResumeToken()／restoreRecoveryToken()）。
+    "ALTER TABLE line_cart_handoff_tokens ADD COLUMN purpose TEXT DEFAULT 'checkout'",
+    // recovery_resume token 需要直接綁定 line_user_id（建立當下就已知道，不像
+    // checkout 流程要等 webhook 才綁定）與所屬 cart_recovery_jobs 的 cart_id，
+    // 才能在 restore 時驗證 store/cart/line_user 三者都相符。
+    "ALTER TABLE line_cart_handoff_tokens ADD COLUMN recovery_cart_id TEXT DEFAULT ''",
+    // resume_type 區分 recovery_resume token 究竟是要「還原購物車」還是「續走
+    // 既有未付款訂單的付款」，payment resume 絕不能被當成普通 cart restore
+    // 重新建立第二張訂單（見 Reality Audit）。
+    "ALTER TABLE line_cart_handoff_tokens ADD COLUMN resume_type TEXT DEFAULT 'cart'",
+    // H1.4.10 Phase 4B（本輪收緊）：token 必須知道自己原本屬於哪一頁
+    // （line_order／line_shipping），否則同一個 recovery_token 被貼到錯的
+    // LIFF／頁面時，backend 無從得知該拒絕。這個欄位只給
+    // purpose='recovery_resume' 的 row 使用，不影響既有 checkout handoff
+    // token 的任何既有語意。
+    "ALTER TABLE line_cart_handoff_tokens ADD COLUMN recovery_page_type TEXT DEFAULT ''",
   ];
   cartHandoffF8BMigrations.forEach(sql => { try { w._db.run(sql); w._save(); } catch {} });
   try {
@@ -1684,6 +2154,79 @@ function initTables(w) {
     w._db.run('CREATE INDEX IF NOT EXISTS idx_lcht_store_status ON line_cart_handoff_tokens(store_id, status)');
     w._save();
   } catch(e) { console.warn('[DB] line_cart_handoff_tokens F8-B index:', e.message); }
+
+  // H1.4.12 Phase 3B（Popup Recovery Identity Bridge，經核准的第三方案）：
+  // additive、冪等 migration，只給 purpose='recovery_resume' 且
+  // recovery_page_type='popup_order' 的 row 使用。不改動既有欄位語意、不
+  // 影響任何舊 row（預設 NULL，向後相容視為「非 popup」）。刻意不新增獨立
+  // 資料表——這一個欄位足以把 recovery token 綁定到「建立當下、經伺服器驗證
+  // 過的」快閃場次 public_code，其餘身分驗證（member_session/line_user_id/
+  // expiry/one-time consume）完全沿用既有欄位與既有規則，不重複造一套。
+  try {
+    w._db.run("ALTER TABLE line_cart_handoff_tokens ADD COLUMN popup_session_public_code TEXT DEFAULT NULL");
+    w._save();
+  } catch(e) {}
+  try {
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_lcht_popup_session ON line_cart_handoff_tokens(store_id, popup_session_public_code)');
+    w._save();
+  } catch(e) { console.warn('[DB] line_cart_handoff_tokens popup_session_public_code index:', e.message); }
+
+  // H1.4.12 Phase 3B（Popup Recovery Cart Restore／Reconcile — 兩階段
+  // prepare/commit，經核准設計）：獨立新表，不擴充 line_cart_handoff_tokens
+  // 既有欄位語意。只存 receipt 的 SHA-256 hash，不存 raw receipt 本身
+  // （跟 recovery token 明文保存的既有慣例不同——這裡刻意更嚴格，因為
+  // receipt 本身在 prepare 之後、commit 之前這段時間視同「已通過身分驗證
+  // 的暫時憑證」）。additive、冪等（CREATE TABLE IF NOT EXISTS）。
+  try {
+    w._db.run(`CREATE TABLE IF NOT EXISTS popup_restore_receipts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      receipt_hash TEXT NOT NULL UNIQUE,
+      store_id TEXT NOT NULL,
+      token_id INTEGER NOT NULL,
+      line_user_id TEXT NOT NULL,
+      popup_session_public_code TEXT NOT NULL,
+      cart_digest TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'prepared',
+      issued_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      consumed_at TEXT DEFAULT ''
+    )`);
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_prr_token ON popup_restore_receipts(token_id)');
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_prr_store ON popup_restore_receipts(store_id)');
+    w._save();
+  } catch(e) { console.warn('[DB] popup_restore_receipts:', e.message); }
+
+  // H1.4.12 Phase 3B（Cart Restore Final Corrective Verification）：DB 層級
+  // 不變量——同一個 recovery token 最多只能有一筆 status='prepared' 的
+  // receipt。single-process 同步 transaction（見 utils/popupRestore.js 的
+  // BEGIN/COMMIT）是目前唯一已證明的並行邊界；這個 partial unique index
+  // 是額外一層、DB 自己強制執行的保險，不是取代前者，也不構成「已證明
+  // multi-instance/multi-process 安全」的證據——多實例部署仍需要外部
+  // single-writer 或 DB 層級鎖，這裡不宣稱已經解決那個問題。
+  //
+  // 建立 index 前，先安全掃描是否已經存在重複的 prepared rows（理論上
+  // 不該發生，但如果曾經有過在這個修正之前的資料，必須 fail closed 並
+  // 明確記錄，不能靜默刪除或忽略衝突資料、也不能讓 index 建立失敗就悄悄
+  // 跳過保護）。這個區塊刻意「不」用 try/catch 吞掉例外——這是一個安全
+  // 不變量，不是一般可以容忍失敗、印個 warning 就繼續開機的 migration；
+  // 發現衝突資料或 CREATE INDEX 本身失敗都必須讓 initDb() 整個 throw，
+  // 讓應用啟動失敗，而不是在沒有這個 DB 不變量保護的情況下繼續運作。
+  {
+    const dupRows = w._db.exec(
+      `SELECT token_id, COUNT(*) as c FROM popup_restore_receipts WHERE status='prepared' GROUP BY token_id HAVING c > 1`
+    );
+    const hasDup = dupRows && dupRows[0] && dupRows[0].values && dupRows[0].values.length > 0;
+    if (hasDup) {
+      const detail = JSON.stringify(dupRows[0].values);
+      console.error('[DB] FATAL：popup_restore_receipts 發現重複的 prepared receipt（同一 token_id 有 >1 筆），拒絕啟動，需要人工排查：', detail);
+      throw new Error('popup_restore_receipts has duplicate status=prepared rows for the same token_id; refusing to start without the DB-level uniqueness invariant. Conflicting token_id/count: ' + detail);
+    }
+    // CREATE INDEX 本身失敗（非 duplicate-data 原因，例如 SQL 語法或
+    // sql.js 版本問題）同樣不得被吞掉——沒有成功建立這個不變量，就不能
+    // 假裝系統已經受到保護。
+    w._db.run("CREATE UNIQUE INDEX IF NOT EXISTS idx_prr_token_single_prepared ON popup_restore_receipts(token_id) WHERE status='prepared'");
+    w._save();
+  }
 
   // ── line_member_history：CRM Timeline（好友歷程／購買歷程等事件流水帳）───
   w._db.run(`CREATE TABLE IF NOT EXISTS line_member_history (
@@ -1780,9 +2323,1338 @@ function initTables(w) {
     w._db.run('CREATE UNIQUE INDEX IF NOT EXISTS idx_lm_tags_unique ON line_member_tags(store_id, line_user_id, tag_code)');
     w._save();
   } catch(e) { console.warn('[DB] line_member_tags index:', e.message); }
+
+  // ══════════════════════════════════════════════════════════════════
+  // fix18-10-hotfix30-B5-R5｜Cart Detail × Accurate Cart Snapshot × Order Hour Analysis
+  //
+  // 只新增索引（CREATE INDEX IF NOT EXISTS），不新增資料表、不修改任何既有欄位：
+  //   - orders(store_id, created_at)：目前完全沒有這個索引（稽核發現，見
+  //     CHANGELOG_HOTFIX30_B5_R5_CART_DETAIL_ORDER_HOURS.md），訂單時段分析／
+  //     KPI／Funnel 等所有依日期區間查 orders 表的既有功能都會受益，不是本版
+  //     新建立的查詢模式。
+  //   - analytics_events(store_id, cart_id, created_at)：既有索引只有
+  //     (store_id, cart_id)，這裡補上 created_at 讓「找出某購物車最後一筆
+  //     cart_updated 快照」「候選購物車最後活動時間」等查詢可以吃到索引。
+  // ══════════════════════════════════════════════════════════════════
+  try {
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_orders_store_created ON orders(store_id, created_at)');
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_analytics_store_cart_created ON analytics_events(store_id, cart_id, created_at)');
+    w._save();
+  } catch(e) { console.warn('[DB] hotfix30-B5-R5 index:', e.message); }
+
+  // ══════════════════════════════════════════════════════════════════
+  // fix18-10-hotfix31-R1｜CRM Action Center × Operation Analytics Drill Down
+  // （Backend Foundation：資料庫 schema + 讀取 API 基礎）
+  //
+  // 原則同前面所有 Analytics/CRM 擴充：safe migration，只用
+  // CREATE TABLE IF NOT EXISTS / CREATE INDEX IF NOT EXISTS，全新獨立資料表，
+  // 不 DROP、不修改既有 analytics_events／line_members／coupons 等任何既有
+  // 欄位或資料，不建立第二套 Analytics/CRM 系統——這四張表只是「篩選條件的
+  // 儲存」與「執行動作的紀錄」，實際的訪客/會員/購物車資料仍然全部讀自既有
+  // analytics_events／line_members（見 utils/drilldown.js、utils/visitor360.js）。
+  //
+  // - crm_segments：儲存「分群」定義。segment_type='dynamic' 時 filter_json
+  //   是即時篩選條件（每次讀取都重新查詢 analytics_events/line_members，
+  //   人數會隨資料變動而變動）；segment_type='static' 時建立當下就把符合條件
+  //   的名單快照進 crm_segment_members，之後不再變動（除非重新建立）。
+  // - crm_segment_members：static 分群的快照名單。member_key 依 member_type
+  //   可能是 line_user_id 或 visitor_id（因為並非所有訪客都有 LINE 身分）。
+  // - crm_actions：CRM 執行動作的紀錄（發送優惠券／LINE 推播／建立再行銷名單）。
+  //   本版（Backend Foundation）尚未串接 LINE Messaging API 推播與 Meta CAPI／
+  //   GA4 Audience／LINE OA Segment 匯出（專案目前完全沒有 LINE Channel Access
+  //   Token 設定與推播基礎設施，屬全新第三方整合，不在本版範圍），因此
+  //   action_type='line_push' / 'retargeting_export' 建立後 status 固定回傳
+  //   'not_configured'，明確告知尚未串接，不假裝已送出。action_type=
+  //   'coupon_grant' 沿用既有 coupons 表驗證優惠券是否存在/啟用，可以真實記錄
+  //   「這個名單預計核發哪張優惠券」，但實際派送（LINE 推播/簡訊/email）
+  //   同樣需要等對應管道串接後才能真正送達，本版誠實記錄為 'recorded'。
+  // - crm_action_targets：每個 action 底下每一位名單成員的個別狀態，供後續
+  //   接上真實推播/發送管道時，可以逐一更新每個人的成功/失敗狀態，不需要
+  //   重新設計資料表。
+  // ══════════════════════════════════════════════════════════════════
+  w._db.run(`CREATE TABLE IF NOT EXISTS crm_segments (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    store_id            TEXT NOT NULL,
+    name                TEXT NOT NULL,
+    description         TEXT DEFAULT '',
+    segment_type        TEXT NOT NULL DEFAULT 'dynamic',
+    filter_json         TEXT NOT NULL DEFAULT '{}',
+    member_count_cache  INTEGER DEFAULT 0,
+    cache_updated_at    TEXT DEFAULT '',
+    created_by          TEXT DEFAULT '',
+    created_at          TEXT DEFAULT (datetime('now','localtime')),
+    updated_at          TEXT DEFAULT (datetime('now','localtime'))
+  )`);
+  w._save();
+  try {
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_crm_segments_store ON crm_segments(store_id)');
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_crm_segments_store_created ON crm_segments(store_id, created_at)');
+    w._save();
+  } catch(e) { console.warn('[DB] crm_segments index:', e.message); }
+
+  w._db.run(`CREATE TABLE IF NOT EXISTS crm_segment_members (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    store_id      TEXT NOT NULL,
+    segment_id    INTEGER NOT NULL,
+    member_key    TEXT NOT NULL,
+    member_type   TEXT NOT NULL,
+    display_name  TEXT DEFAULT '',
+    snapshot_json TEXT DEFAULT '',
+    added_at      TEXT DEFAULT (datetime('now','localtime'))
+  )`);
+  w._save();
+  try {
+    w._db.run('CREATE UNIQUE INDEX IF NOT EXISTS idx_crm_segment_members_unique ON crm_segment_members(store_id, segment_id, member_key)');
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_crm_segment_members_store_segment ON crm_segment_members(store_id, segment_id)');
+    w._save();
+  } catch(e) { console.warn('[DB] crm_segment_members index:', e.message); }
+
+  w._db.run(`CREATE TABLE IF NOT EXISTS crm_actions (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    store_id        TEXT NOT NULL,
+    action_type     TEXT NOT NULL,
+    name            TEXT DEFAULT '',
+    segment_id      INTEGER DEFAULT NULL,
+    payload_json    TEXT DEFAULT '{}',
+    status          TEXT NOT NULL DEFAULT 'pending',
+    target_count    INTEGER DEFAULT 0,
+    success_count   INTEGER DEFAULT 0,
+    fail_count      INTEGER DEFAULT 0,
+    result_message  TEXT DEFAULT '',
+    created_by      TEXT DEFAULT '',
+    created_at      TEXT DEFAULT (datetime('now','localtime')),
+    started_at      TEXT DEFAULT '',
+    completed_at    TEXT DEFAULT ''
+  )`);
+  w._save();
+  try {
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_crm_actions_store_created ON crm_actions(store_id, created_at)');
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_crm_actions_store_segment ON crm_actions(store_id, segment_id)');
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_crm_actions_store_status ON crm_actions(store_id, status)');
+    w._save();
+  } catch(e) { console.warn('[DB] crm_actions index:', e.message); }
+
+  w._db.run(`CREATE TABLE IF NOT EXISTS crm_action_targets (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    store_id      TEXT NOT NULL,
+    action_id     INTEGER NOT NULL,
+    member_key    TEXT NOT NULL,
+    member_type   TEXT NOT NULL,
+    status        TEXT NOT NULL DEFAULT 'pending',
+    error         TEXT DEFAULT '',
+    sent_at       TEXT DEFAULT ''
+  )`);
+  w._save();
+  try {
+    w._db.run('CREATE UNIQUE INDEX IF NOT EXISTS idx_crm_action_targets_unique ON crm_action_targets(store_id, action_id, member_key)');
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_crm_action_targets_store_action ON crm_action_targets(store_id, action_id)');
+    w._save();
+  } catch(e) { console.warn('[DB] crm_action_targets index:', e.message); }
+
+  // ══════════════════════════════════════════════════════════════════
+  // H1.4.10 Phase 4A｜cart_recovery_jobs（CART RECOVERY STATE ENGINE）
+  //
+  // 需求文件二十三：本表只是「未完成購物車／結帳／付款排程狀態機」，不是
+  // CRM 會員資料庫（沿用既有 crm_segments/crm_action_targets，不重建第二套
+  // CRM）。三個 canonical stage：cart_abandoned／checkout_abandoned／
+  // payment_abandoned，狀態轉移規則集中在 utils/cartRecovery.js。
+  //
+  // 本 Phase 4A 只建立 job／狀態機／idempotency，不寄送任何訊息（LINE
+  // Push／n8n／優惠券留待 Phase 4B 之後），status 欄位因此本輪實際只會出現
+  // pending/waiting/converted/cancelled，其餘（sent/failed/not_contactable/
+  // not_configured）先建好欄位與白名單，避免之後又要 ALTER TABLE。
+  // ══════════════════════════════════════════════════════════════════
+  w._db.run(`CREATE TABLE IF NOT EXISTS cart_recovery_jobs (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    store_id        TEXT NOT NULL,
+    cart_id         TEXT DEFAULT '',
+    visitor_id      TEXT DEFAULT '',
+    session_id      TEXT DEFAULT '',
+    order_id        TEXT DEFAULT '',
+    line_user_id    TEXT DEFAULT '',
+    stage           TEXT NOT NULL,
+    status          TEXT NOT NULL DEFAULT 'pending',
+    trigger_event   TEXT DEFAULT '',
+    last_event      TEXT DEFAULT '',
+    recoverable_value REAL DEFAULT NULL,
+    due_at          TEXT DEFAULT '',
+    last_event_at   TEXT DEFAULT (datetime('now')),
+    attempt_count   INTEGER DEFAULT 0,
+    max_attempts    INTEGER DEFAULT 1,
+    channel         TEXT DEFAULT '',
+    idempotency_key TEXT DEFAULT '',
+    cancel_reason   TEXT DEFAULT '',
+    sent_at         TEXT DEFAULT '',
+    converted_at    TEXT DEFAULT '',
+    cancelled_at    TEXT DEFAULT '',
+    created_at      TEXT DEFAULT (datetime('now')),
+    updated_at      TEXT DEFAULT (datetime('now'))
+  )`);
+  w._save();
+  try {
+    // 需求文件六：idempotency protection——同一 store+cart+stage（cart／
+    // checkout 兩個 stage）正常情況不得建立無限重複 pending/waiting job；
+    // payment stage 有 order_id 時優先以 store+order_id+stage 識別（同一張
+    // LINE Pay 訂單只能有一筆 payment_abandoned）。用 idempotency_key 欄位
+    // 承載這個組合鍵，並在其上建立 partial-like unique（sql.js 不支援
+    // partial index，改用應用層 idempotency：write 前先查詢是否已有
+    // pending/waiting 的同 idempotency_key，詳見 utils/cartRecovery.js）。
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_cart_recovery_store ON cart_recovery_jobs(store_id)');
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_cart_recovery_cart ON cart_recovery_jobs(store_id, cart_id)');
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_cart_recovery_order ON cart_recovery_jobs(store_id, order_id)');
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_cart_recovery_due ON cart_recovery_jobs(store_id, due_at)');
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_cart_recovery_status ON cart_recovery_jobs(store_id, status)');
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_cart_recovery_stage ON cart_recovery_jobs(store_id, stage)');
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_cart_recovery_idempotency ON cart_recovery_jobs(store_id, idempotency_key)');
+    w._save();
+  } catch(e) { console.warn('[DB] cart_recovery_jobs index:', e.message); }
+
+  // ══════════════════════════════════════════════════════════════════
+  // H1.4.10 Phase 4B｜cart_recovery_consents
+  //
+  // 需求文件重申：Recovery Job 存在 ≠ 可以 Push。這張表是「顧客是否同意透過
+  // LINE 收到一次購物車/結帳/付款提醒」的唯一權威來源，與好友狀態
+  // （line_members.is_friend）、LINE 身分辨識（member_session）、加好友引導
+  // （Phase 2 friend_entry/friend_checkout）完全分開，缺一不可。
+  // ══════════════════════════════════════════════════════════════════
+  w._db.run(`CREATE TABLE IF NOT EXISTS cart_recovery_consents (
+    id                    INTEGER PRIMARY KEY AUTOINCREMENT,
+    store_id              TEXT NOT NULL,
+    cart_id               TEXT NOT NULL,
+    visitor_id            TEXT DEFAULT '',
+    session_id            TEXT DEFAULT '',
+    line_user_id          TEXT DEFAULT '',
+    status                TEXT NOT NULL DEFAULT 'granted',
+    consent_text_version  TEXT DEFAULT 'v1',
+    source                TEXT DEFAULT '',
+    granted_at            TEXT DEFAULT '',
+    revoked_at            TEXT DEFAULT '',
+    created_at            TEXT DEFAULT (datetime('now')),
+    updated_at            TEXT DEFAULT (datetime('now'))
+  )`);
+  w._save();
+  try {
+    w._db.run('CREATE UNIQUE INDEX IF NOT EXISTS idx_cart_recovery_consents_unique ON cart_recovery_consents(store_id, cart_id)');
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_cart_recovery_consents_store ON cart_recovery_consents(store_id)');
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_cart_recovery_consents_cart ON cart_recovery_consents(store_id, cart_id)');
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_cart_recovery_consents_line_user ON cart_recovery_consents(store_id, line_user_id)');
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_cart_recovery_consents_status ON cart_recovery_consents(store_id, status)');
+    w._save();
+  } catch(e) { console.warn('[DB] cart_recovery_consents index:', e.message); }
+
+  // ══════════════════════════════════════════════════════════════════
+  // H1.4.10 Phase 4C｜cart_recovery_orchestration_requests
+  //
+  // n8n orchestration 的 replay protection 必須持久化（不能只用
+  // in-memory Map/Set，process restart 會失去保護）。只記 store_id／
+  // request_id／direction／狀態／時間戳，絕不記 UID／cart／order／payload
+  // body／secret／signature。
+  // ══════════════════════════════════════════════════════════════════
+  w._db.run(`CREATE TABLE IF NOT EXISTS cart_recovery_orchestration_requests (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    store_id       TEXT NOT NULL,
+    request_id     TEXT NOT NULL,
+    direction      TEXT NOT NULL,
+    status         TEXT DEFAULT 'received',
+    http_status    INTEGER DEFAULT 0,
+    error_code     TEXT DEFAULT '',
+    requested_at   TEXT DEFAULT (datetime('now')),
+    processed_at   TEXT DEFAULT '',
+    created_at     TEXT DEFAULT (datetime('now'))
+  )`);
+  w._save();
+  try {
+    w._db.run('CREATE UNIQUE INDEX IF NOT EXISTS idx_cro_requests_unique ON cart_recovery_orchestration_requests(store_id, request_id, direction)');
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_cro_requests_store ON cart_recovery_orchestration_requests(store_id)');
+    w._save();
+  } catch(e) { console.warn('[DB] cart_recovery_orchestration_requests index:', e.message); }
+  try {
+    // 需求文件九（Phase 4C outbound retry）：additive，不做 destructive migration。
+    w._db.run("ALTER TABLE cart_recovery_orchestration_requests ADD COLUMN attempt_count INTEGER DEFAULT 0");
+  } catch(e) { /* 欄位已存在時安全忽略 */ }
+  try {
+    w._db.run("ALTER TABLE cart_recovery_orchestration_requests ADD COLUMN updated_at TEXT DEFAULT ''");
+  } catch(e) { /* 欄位已存在時安全忽略 */ }
+  w._save();
+
+  // ══════════════════════════════════════════════════════════════════
+  // fix18-10-hotfix31-R2｜CRM Action 生命週期硬化（Architecture Correction）
+  //
+  // 需求文件 C／F／G／H／L：
+  //   - segment 需要 enabled/archived 狀態（軟刪除，不得真的 DELETE 掉歷史分群）。
+  //   - action 需要 idempotency_key（同一個 key 重複呼叫 POST /actions 不得
+  //     建立第二筆動作，見 routes/crm.js）、cancelled_at、error_code、
+  //     skipped_count（獨立於 fail_count，區分「執行失敗」與「不符資格被跳過」）。
+  //   - target 需要 dedup_key（同一位會員在不同 action 之間是否已經拿過同一張
+  //     優惠券的判斷依據，見 utils/crmActions.js）、error_code、updated_at
+  //     （retry 需要知道哪些 target 是「這次」被更新的）。
+  //
+  // 全部只用 ALTER TABLE ADD COLUMN（try/catch，可重複執行、不破壞既有資料），
+  // 不 DROP、不重建任何一張表。
+  // ══════════════════════════════════════════════════════════════════
+  const crmR2Migrations = [
+    "ALTER TABLE crm_segments ADD COLUMN enabled INTEGER DEFAULT 1",
+    "ALTER TABLE crm_actions ADD COLUMN idempotency_key TEXT DEFAULT ''",
+    "ALTER TABLE crm_actions ADD COLUMN cancelled_at TEXT DEFAULT ''",
+    "ALTER TABLE crm_actions ADD COLUMN error_code TEXT DEFAULT ''",
+    "ALTER TABLE crm_actions ADD COLUMN skipped_count INTEGER DEFAULT 0",
+    "ALTER TABLE crm_action_targets ADD COLUMN dedup_key TEXT DEFAULT ''",
+    "ALTER TABLE crm_action_targets ADD COLUMN error_code TEXT DEFAULT ''",
+    "ALTER TABLE crm_action_targets ADD COLUMN updated_at TEXT DEFAULT ''",
+  ];
+  crmR2Migrations.forEach(sql => { try { w._db.run(sql); w._save(); } catch {} });
+  try {
+    // 需求文件 L：store_id + status／store_id + action_type／store_id + idempotency_key／
+    // store_id + target identity 等常用查詢組合的索引。
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_crm_actions_store_type ON crm_actions(store_id, action_type)');
+    // idempotency_key 只在非空字串時要求唯一（同店家內），沿用既有 partial unique index
+    // 慣例（見上面 idx_analytics_order_event_unique）。
+    w._db.run(`CREATE UNIQUE INDEX IF NOT EXISTS idx_crm_actions_store_idempotency
+      ON crm_actions(store_id, idempotency_key) WHERE idempotency_key != ''`);
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_crm_action_targets_store_member_dedup ON crm_action_targets(store_id, member_key, dedup_key, status)');
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_crm_segments_store_enabled ON crm_segments(store_id, enabled)');
+    w._save();
+  } catch(e) { console.warn('[DB] crm R2 hardening index:', e.message); }
+
+  // ══════════════════════════════════════════════════════════════════
+  // fix18-10-hotfix30-B5-R5.3-A1.2｜Geo Intelligence × Analytics Visitor Geo Sync
+  //
+  // geo_visit_log 是「Geo 快速查詢 Layer」——每一筆成功寫入 analytics_events
+  // 的事件，同步（additive、fail-open）寫入一筆攤平後的 Geo 摘要列，讓 Geo
+  // Intelligence 的 Visitor 相關統計/地圖不必再依賴 orders 表，即使商家尚未
+  // 產生任何訂單，也能看到訪客地理分布。
+  //
+  // 原則（需求文件「不得影響既有 analytics_events」）：
+  //   - 全新獨立資料表，safe migration（CREATE TABLE IF NOT EXISTS +
+  //     CREATE INDEX IF NOT EXISTS），絕不 DROP／重建／修改 analytics_events
+  //     本身的欄位或索引。
+  //   - lat/lng 欄位保留給「未來若真的有精確座標來源」使用；目前系統唯一的
+  //     Geo Resolver（utils/geoResolver.js 的 resolveVisitorGeo()）只回傳
+  //     city/district 名稱，從不回傳座標，因此本輪寫入路徑（見
+  //     utils/geoVisitLog.js）一律把 lat/lng 寫成 NULL，絕不用行政區中心點、
+  //     店家座標或矩形 fixture 的中心點假造座標（見使用者本輪明確指示）。
+  //   - is_unknown 描述「完全無法辨識地理位置」（city 與 district 皆缺），
+  //     不是「沒有精確座標」——city/district 已知但沒有 lat/lng 仍視為已知
+  //     （is_unknown=0），避免「Geo Visitors=0 但 Unknown=100%」的矛盾狀態。
+  // ══════════════════════════════════════════════════════════════════
+  w._db.run(`CREATE TABLE IF NOT EXISTS geo_visit_log (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    store_id    TEXT NOT NULL,
+    visitor_id  TEXT NOT NULL,
+    session_id  TEXT NOT NULL,
+    event_name  TEXT NOT NULL,
+    event_time  TEXT NOT NULL DEFAULT (datetime('now')),
+    lat         REAL,
+    lng         REAL,
+    city        TEXT,
+    district    TEXT,
+    country     TEXT,
+    source      TEXT NOT NULL DEFAULT 'unknown',
+    is_unknown  INTEGER NOT NULL DEFAULT 0,
+    created_at  TEXT DEFAULT (datetime('now'))
+  )`);
+  w._save();
+  try {
+    // 需求文件「Performance：查詢必須走 Index，不得每次全表掃描」——涵蓋
+    // Dashboard Integration 需要的四種查詢形狀：依時間範圍抓摘要/地圖資料
+    // （store_id+event_time）、依 event_name 篩選 Geo AddToCart/Checkout/
+    // Orders（store_id+event_name+event_time）、Session/Visitor 去重
+    // （store_id+session_id／store_id+visitor_id）。
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_geo_visit_log_store_time ON geo_visit_log(store_id, event_time)');
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_geo_visit_log_store_event_time ON geo_visit_log(store_id, event_name, event_time)');
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_geo_visit_log_store_session ON geo_visit_log(store_id, session_id)');
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_geo_visit_log_store_visitor ON geo_visit_log(store_id, visitor_id)');
+    w._save();
+  } catch(e) { console.warn('[DB] geo_visit_log index:', e.message); }
+
+  // ══════════════════════════════════════════════════════════════════
+  // fix18-10-hotfix30-B5-R5.3-A2｜Geo Event Engine — additive 擴充
+  // geo_visit_log，不建立第二套資料表（見 R5.3-A2_DATA_DECISION.md）。
+  //
+  // order_id：稽核結論——analytics_events 本來就有 order_id 欄位（purchase/
+  // submit_order 事件寫入時由呼叫端提供，見 utils/analyticsLog.js
+  // insertEvent()），只是 geo_visit_log 當初沒有同步存這個既有真實欄位。
+  // 這裡用 safe migration（ALTER TABLE ADD COLUMN）補上，資料來源是既有
+  // 真實欄位，不是本輪臆測新增。
+  //
+  // revenue：稽核結論——analytics_events 完全沒有 value/revenue/amount/
+  // order_total 欄位，Analytics 本身沒有原生營收資料可用。Revenue Tab
+  // 改成即時 JOIN 既有 orders 表的 total 欄位（透過這裡新增的 order_id），
+  // 明確標示來源是「Order Data」，不新增 geo_visit_log.revenue 欄位（避免
+  // 跟 orders.total 兩份資料互相漂移不一致）。
+  // ══════════════════════════════════════════════════════════════════
+  try {
+    const gvlCols = w.all('PRAGMA table_info(geo_visit_log)').map((c) => c.name);
+    if (!gvlCols.includes('order_id')) {
+      w._db.run('ALTER TABLE geo_visit_log ADD COLUMN order_id TEXT');
+      w._save();
+      console.log('[DB] ✅ geo_visit_log 補建欄位: order_id（既有 analytics_events.order_id 的同步欄位，非新資料來源）');
+    }
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_geo_visit_log_store_order ON geo_visit_log(store_id, order_id)');
+    w._save();
+  } catch (e) { console.warn('[DB] geo_visit_log order_id migration:', e.message); }
+
+  // ══════════════════════════════════════════════════════════════════
+  // fix18-10-hotfix30-B5-R5.3-A3｜Analytics/Geo Single Source of Truth Audit
+  //
+  // source_event_id：追蹤這筆 geo_visit_log 是由哪一筆 analytics_events
+  // 同步產生（外鍵語意，但不強制 FK 約束，跟專案既有慣例一致）。目的：
+  //   1. 讓一次性 backfill script（scripts/backfill-geo-visit-log.js）能
+  //      用 NOT EXISTS 判斷「這筆 analytics_events 是否已經同步過」，
+  //      對已同步過的事件安全略過，可重複執行不會產生重複列。
+  //   2. 供稽核使用：確認 geo_visit_log 每一列都對應到一筆真實
+  //      analytics_events（不是憑空產生的資料）。
+  // ══════════════════════════════════════════════════════════════════
+  try {
+    const gvlCols2 = w.all('PRAGMA table_info(geo_visit_log)').map((c) => c.name);
+    if (!gvlCols2.includes('source_event_id')) {
+      w._db.run('ALTER TABLE geo_visit_log ADD COLUMN source_event_id INTEGER');
+      w._save();
+      console.log('[DB] ✅ geo_visit_log 補建欄位: source_event_id（用於 backfill 冪等判斷與稽核追溯）');
+    }
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_geo_visit_log_source_event ON geo_visit_log(store_id, source_event_id)');
+    w._save();
+  } catch (e) { console.warn('[DB] geo_visit_log source_event_id migration:', e.message); }
+
+  // fix18-10-hotfix30-B5-R5.4-G1｜Geo Intelligence V2 — Live Geo Layer 欄位遷移
+  _runGeoLiveG1Migration(w);
+  // fix18-10-hotfix30-B5-R5.4-G1-B｜真實座標來源表（Browser Geolocation 等）
+  _initGa4GeoRealtimeSnapshotsTable(w);
+  _initGa4GeoRangeStatsTable(w);
+  _initGa4GeoSyncRunsTable(w);
+  _initGeoLiveCoordinatesTable(w);
+  // fix18-10-hotfix30-B5-R5.4-G1-C｜座標同意狀態稽核表
+  _initGeoCoordinateStatusLogTable(w);
+
+  // H1.4.12｜快閃取餐排程中心 — Phase 1：資料表 + orders 相容欄位
+  _initPopupPickupTables(w);
+  // R53：快閃場次商品販售設定表＋allocation stock_state（additive、idempotent；見 utils/popupSales.js）。
+  _popupMigrationStep('R53 popup_session_product_sales／stock_state', () => {
+    if (require('./popupSales').migrateRawAtStartup(w._db)) w._save();
+  });
+  _runPopupPickupOrdersMigration(w);
+  // R54.4／MBV2-HF1-C3：商品想買登記（product_demand_requests／product_demand_consents）
+  // 與 products.demand_collect_enabled。additive、idempotent；失敗只記錄、不阻擋開機。
+  try { require('./productDemand').migrate(w._db); w._save(); }
+  catch (e) { console.warn('[DB] product_demand migration:', e.message); }
+  // R54.4／MBV2-HF1-C6.2：補貨登記份數與訂單連動（requests.settled_qty／completed_at、product_demand_order_links）。
+  // additive、idempotent；不回溯處理升級前的歷史訂單、不發送任何通知。
+  try { require('./demandSettlement').migrate(w._db); w._save(); }
+  catch (e) { console.warn('[DB] demand_settlement migration:', e.message); }
+  // R54.4／MBV2-HF1-C4：LINE 補貨通知（restock_notify_batches／restock_notify_deliveries、
+  // products.product_uuid、通知同意補欄位）。additive、idempotent。
+  // 啟動時只把「上次中斷的發送」改為待店家確認（sending→unknown、批次→paused），不會自動發送。
+  try {
+    const RN = require('./restockNotify');
+    RN.migrate(w._db);
+    const rec = RN.recoverInterruptedOnBoot(w._db);
+    if (rec.deliveries || rec.batches) console.warn(`[DB] restock_notify: 上次中斷的發送已暫停待確認（逐筆 ${rec.deliveries}、批次 ${rec.batches}），不會自動續送`);
+    if (rec.conflicts) console.warn(`[DB] restock_notify: ${rec.conflicts} 筆尚未完成的通知因同週期已有 LINE 已受理紀錄而停止（本週期已通知）`);
+    w._save();
+  } catch (e) { console.warn('[DB] restock_notify migration:', e.message); }
+  // R54.4／MBV2-HF1-C5：補貨通知成效追蹤（批次 tracking_id 欄位＋點擊／加購／訂單歸因三張新表）。additive、idempotent。
+  try { require('./restockTracking').migrate(w._db); w._save(); }
+  catch (e) { console.warn('[DB] restock_tracking migration:', e.message); }
+  // R54.4／MBV2-HF1-C6：恢復販售自動補貨通知（products.restock_auto_notify、批次 source／auto_event_uuid／taken_over_by、
+  // restock_auto_events）。additive、idempotent；預設關閉，遷移本身不建立任何事件、不發送。
+  try { require('./restockAuto').migrate(w._db); w._save(); }
+  catch (e) { console.warn('[DB] restock_auto migration:', e.message); }
+  // R54.4／MBV2-HF1-C5.1：訂單唯一識別（新編號唯一索引、LINE Pay 付款嘗試、歷史重號稽核）。additive、idempotent；
+  // 歷史重號不刪除、不合併、不重新編號；稽核發現重複只記錄，不阻擋開機。
+  try {
+    const a = require('./orderIdentity').migrate(w._db); w._save();
+    if (a.duplicate_number_groups) console.warn(`[DB] order_identity: 歷史訂單有 ${a.duplicate_number_groups} 組重複編號（保留原資料；新訂單使用新編號；診斷：GET /api/order-identity/diagnostics）`);
+    if (a.duplicate_uuid_groups) console.warn(`[DB] order_identity: 歷史訂單有 ${a.duplicate_uuid_groups} 組重複 uuid（保留原資料；診斷：GET /api/order-identity/diagnostics）`);
+  } catch (e) { console.warn('[DB] order_identity migration:', e.message); }
+  // R54.4／MBV2-HF1-C5.2：付款處理階段、待核對與副作用 outbox（additive、idempotent；C5.1 付款紀錄不憑名稱推定未付款）
+  try {
+    const r = require('./linePayRecovery').migrate(w._db); w._save();
+    if (r && r.upgraded) console.warn(`[DB] linepay_recovery: 已轉換 ${r.upgraded} 筆 C5.1 付款嘗試（結果不明者列為待核對）`);
+    // C5.3：處理階段判定與歷史隔離（只在有變動時輸出；重複啟動不再變動）
+    if (r && r.classified) console.warn(`[DB] linepay_recovery: 已判定 ${r.classified} 筆 C5.3 以前付款嘗試的處理階段（不能證明未送出 Confirm 者只做唯讀核對）`);
+    if (r && r.quarantined) console.warn(`[DB] linepay_recovery: 已隔離 ${r.quarantined} 筆仍可能已付款的歷史失敗／取消紀錄為待核對（後台「LINE Pay 付款待核對」）`);
+  } catch (e) { console.warn('[DB] linepay_recovery migration:', e.message); }
+  // R54.4／MBV2-HF1-C5.4：快閃 LINE Pay 付款處理階段與歷史隔離（additive、idempotent）；
+  // 上次送出 Confirm 後中斷者轉為待核對（不呼叫外部 API、不再送 Confirm）
+  try {
+    const PPR = require('./popupPaymentRecovery');
+    const r = PPR.migrate(w._db);
+    const n = PPR.bootRecover(w._db);
+    w._save();
+    if (r && r.classified) console.warn(`[DB] popup_payment: 已判定 ${r.classified} 筆 C5.4 以前快閃付款嘗試的處理階段（不能證明未送出 Confirm 者只做唯讀核對）`);
+    if (r && r.quarantined) console.warn(`[DB] popup_payment: 已隔離 ${r.quarantined} 筆可能已付款的歷史失敗紀錄為待核對`);
+    if (n) console.warn(`[DB] popup_payment: ${n} 筆上次送出 Confirm 後中斷的快閃付款已轉為待核對（只做唯讀核對）`);
+  } catch (e) { console.warn('[DB] popup_payment migration:', e.message); }
+  // R54.4／MBV2-HF1-C5.4.2：快閃訂單台北時間契約（orders 新增兩個可為 NULL 的來源標記欄位＋只作用於快閃訂單的觸發器）。
+  // additive、idempotent；不改寫任何既有時間值；一般訂單／POS／宅配不受影響。
+  try {
+    const r = require('./popupOrderTime').migrate(w._db);
+    w._save();
+    if (r.columns_added.length) console.warn(`[DB] popup_order_time: 已新增來源標記欄位 ${r.columns_added.join('、')}（舊資料維持 NULL，不改寫時間）`);
+  } catch (e) { console.warn('[DB] popup_order_time migration:', e.message); }
 }
 
-module.exports = { getDb, initDb };
+
+// ============================================================
+// fix18-10-hotfix30-B5-R5.4-G1 | Geo Intelligence V2 -- Live Geo Layer
+//
+// Safe additive migration for geo_visit_log (same convention as the two
+// blocks above: PRAGMA table_info check, then ALTER TABLE ADD COLUMN only;
+// never DROP/rebuild, never a second parallel table):
+//   postal_code  -- spec item 10 "Postal Layer".
+//   channel      -- spec item 17 "Heat Filters", reuses the existing
+//                   utils/analyticsV2.js classifySource() classifier.
+//   device_type  -- spec item 18 "Device Filter"; new utils/deviceParser.js
+//                   does deterministic User-Agent classification. When no
+//                   UA is supplied it is always 'unknown' -- never guessed.
+// All three columns are populated only when the caller supplies them; NULL
+// otherwise. Existing rows and existing callers are unaffected.
+// ============================================================
+function _runGeoLiveG1Migration(w) {
+  try {
+    const gvlCols3 = w.all('PRAGMA table_info(geo_visit_log)').map((c) => c.name);
+    const g1ColDefs = [
+      ['postal_code', 'TEXT'],
+      ['channel', 'TEXT'],
+      ['device_type', 'TEXT'],
+    ];
+    let g1Added = 0;
+    for (const [col, def] of g1ColDefs) {
+      if (!gvlCols3.includes(col)) {
+        w._db.run(`ALTER TABLE geo_visit_log ADD COLUMN ${col} ${def}`);
+        g1Added++;
+        console.log(`[DB] geo_visit_log G1 column added: ${col}`);
+      }
+    }
+    if (g1Added > 0) w._save();
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_geo_visit_log_store_postal ON geo_visit_log(store_id, postal_code)');
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_geo_visit_log_store_channel ON geo_visit_log(store_id, channel)');
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_geo_visit_log_store_device ON geo_visit_log(store_id, device_type)');
+    w._save();
+  } catch (e) { console.warn('[DB] geo_visit_log G1 live layer migration:', e.message); }
+}
+
+
+// ============================================================
+// fix18-10-hotfix30-B5-R5.4-G1-B | Geo Intelligence V2 -- Real Coordinate
+// Acquisition (Live Marker source of truth)
+//
+// Decision record: the ONLY acceptable coordinate sources for a Live Marker
+// are ones the visitor's own device actually reported (Browser Geolocation
+// API / device GPS via that same API / a genuine signal-based Geolocation
+// API call). IP-based estimation and any centroid/fixture substitute are
+// explicitly forbidden for this table -- see utils/geoLiveCoordinate.js.
+//
+// This is a brand-new, separate, additive table. It does NOT touch
+// geo_visit_log's schema or existing write path again (already extended in
+// the R5.4-G1 block above) -- coordinates arrive asynchronously (after the
+// user grants consent, which happens after the page/event already fired),
+// so they are stored here and joined against geo_visit_log rows at READ
+// time for the Live Marker layer, keyed by visitor_id/session_id.
+// ============================================================
+function _initGeoLiveCoordinatesTable(w) {
+  try {
+    w._db.run(`CREATE TABLE IF NOT EXISTS geo_live_coordinates (
+      id           INTEGER PRIMARY KEY AUTOINCREMENT,
+      store_id     TEXT NOT NULL,
+      visitor_id   TEXT NOT NULL,
+      session_id   TEXT NOT NULL,
+      lat          REAL NOT NULL,
+      lng          REAL NOT NULL,
+      accuracy_m   REAL,
+      source       TEXT NOT NULL,
+      captured_at  TEXT NOT NULL DEFAULT (datetime('now')),
+      created_at   TEXT DEFAULT (datetime('now'))
+    )`);
+    w._save();
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_geo_live_coord_store_visitor ON geo_live_coordinates(store_id, visitor_id, captured_at)');
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_geo_live_coord_store_session ON geo_live_coordinates(store_id, session_id, captured_at)');
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_geo_live_coord_store_time ON geo_live_coordinates(store_id, captured_at)');
+    w._save();
+  } catch (e) { console.warn('[DB] geo_live_coordinates table:', e.message); }
+}
+
+
+// ============================================================
+// fix18-10-hotfix30-B5-R5.4-G1-C | Geo Intelligence V2 -- Coordinate Consent
+// Status Log
+//
+// Separate, additive audit table for EVERY consent outcome (granted / denied
+// / timeout / unavailable / unsupported / error / unknown) -- not just
+// successful coordinates. geo_live_coordinates stays "pure" (only ever holds
+// real, validated, granted coordinates); this table is what powers the
+// coverage KPI (total visitors / granted / denied / timeout / unsupported /
+// error / unknown) required by the G1 spec, and is also what the Unknown
+// Pool reasoning can audit later if needed.
+// ============================================================
+function _initGeoCoordinateStatusLogTable(w) {
+  try {
+    w._db.run(`CREATE TABLE IF NOT EXISTS geo_coordinate_status_log (
+      id           INTEGER PRIMARY KEY AUTOINCREMENT,
+      store_id     TEXT NOT NULL,
+      visitor_id   TEXT NOT NULL,
+      session_id   TEXT NOT NULL,
+      status       TEXT NOT NULL,
+      source       TEXT,
+      accuracy_m   REAL,
+      captured_at  TEXT NOT NULL DEFAULT (datetime('now')),
+      created_at   TEXT DEFAULT (datetime('now'))
+    )`);
+    w._save();
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_geo_coord_status_store_time ON geo_coordinate_status_log(store_id, captured_at)');
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_geo_coord_status_store_visitor ON geo_coordinate_status_log(store_id, visitor_id, captured_at)');
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_geo_coord_status_store_status ON geo_coordinate_status_log(store_id, status, captured_at)');
+    w._save();
+  } catch (e) { console.warn('[DB] geo_coordinate_status_log table:', e.message); }
+}
+
+// ============================================================
+// fix18-10-hotfix30-B5-R5.4-G1.6-GA4-H1 | GA4 城市歷史統計、即時快照與行政區
+// 轉換地圖 — Data Model
+//
+// 三張全新、獨立、additive 資料表（safe migration：只用 CREATE TABLE IF NOT
+// EXISTS / CREATE INDEX IF NOT EXISTS，絕不 DROP／重建 geo_visit_log、
+// analytics_events 或任何既有表）。
+//
+// 語意上與 geo_visit_log（POS 個別 visitor_id 事件）完全分離：這三張表只保存
+// GA4 Server 端回傳的「城市彙總」數字，從不寫入 visitor_id / user_pseudo_id /
+// GA client_id，也不會反查或回填 POS 的 Known/Unknown 訪客狀態（見需求文件一
+// 禁止清單、R5.4-G1.6-GA4-H1_PRIVACY_AUDIT.md）。
+// ============================================================
+function _initGa4GeoRealtimeSnapshotsTable(w) {
+  try {
+    w._db.run(`CREATE TABLE IF NOT EXISTS ga4_geo_realtime_snapshots (
+      id                    INTEGER PRIMARY KEY AUTOINCREMENT,
+      store_id              TEXT NOT NULL,
+      property_id           TEXT NOT NULL,
+
+      captured_bucket_utc   TEXT NOT NULL,
+      captured_at_utc       TEXT NOT NULL DEFAULT (datetime('now')),
+      captured_at_taipei    TEXT,
+      window_minutes        INTEGER NOT NULL DEFAULT 30,
+
+      country_raw           TEXT,
+      region_raw             TEXT,
+      city_raw               TEXT,
+      raw_location_key      TEXT NOT NULL,
+
+      country_code          TEXT,
+      county_code           TEXT,
+      county_name           TEXT,
+      district_code          TEXT,
+      district_name          TEXT,
+
+      normalization_status  TEXT NOT NULL DEFAULT 'unknown',
+      administrative_level  TEXT,
+
+      active_users_30m       INTEGER NOT NULL DEFAULT 0,
+      event_count_30m        INTEGER NOT NULL DEFAULT 0,
+
+      source                TEXT NOT NULL DEFAULT 'ga4_realtime',
+      metrics_version       TEXT NOT NULL DEFAULT 'v1',
+      normalization_version TEXT NOT NULL DEFAULT 'v1',
+      sync_run_id           TEXT,
+      created_at            TEXT DEFAULT (datetime('now')),
+
+      UNIQUE(store_id, property_id, captured_bucket_utc, raw_location_key, metrics_version)
+    )`);
+    w._save();
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_ga4geo_rt_store_bucket ON ga4_geo_realtime_snapshots(store_id, property_id, captured_bucket_utc)');
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_ga4geo_rt_store_district ON ga4_geo_realtime_snapshots(store_id, district_code, captured_bucket_utc)');
+    w._save();
+  } catch (e) { console.warn('[DB] ga4_geo_realtime_snapshots table:', e.message); }
+}
+
+function _initGa4GeoRangeStatsTable(w) {
+  try {
+    w._db.run(`CREATE TABLE IF NOT EXISTS ga4_geo_range_stats (
+      id                    INTEGER PRIMARY KEY AUTOINCREMENT,
+      store_id              TEXT NOT NULL,
+      property_id           TEXT NOT NULL,
+
+      range_start_date      TEXT NOT NULL,
+      range_end_date        TEXT NOT NULL,
+      timezone              TEXT NOT NULL DEFAULT 'Asia/Taipei',
+
+      country_raw           TEXT,
+      region_raw             TEXT,
+      city_raw               TEXT,
+      raw_location_key      TEXT NOT NULL,
+
+      country_code          TEXT,
+      county_code           TEXT,
+      county_name           TEXT,
+      district_code          TEXT,
+      district_name          TEXT,
+
+      normalization_status  TEXT NOT NULL DEFAULT 'unknown',
+      administrative_level  TEXT,
+
+      active_users           INTEGER NOT NULL DEFAULT 0,
+      new_users              INTEGER NOT NULL DEFAULT 0,
+      sessions               INTEGER NOT NULL DEFAULT 0,
+
+      page_view_count        INTEGER NOT NULL DEFAULT 0,
+      view_product_count     INTEGER NOT NULL DEFAULT 0,
+      view_item_count        INTEGER NOT NULL DEFAULT 0,
+      add_to_cart_count      INTEGER NOT NULL DEFAULT 0,
+      begin_checkout_count   INTEGER NOT NULL DEFAULT 0,
+      checkout_click_count   INTEGER NOT NULL DEFAULT 0,
+      purchase_count         INTEGER NOT NULL DEFAULT 0,
+
+      transaction_count      INTEGER NOT NULL DEFAULT 0,
+      purchase_revenue       REAL NOT NULL DEFAULT 0,
+      currency               TEXT,
+
+      metrics_version        TEXT NOT NULL DEFAULT 'v1',
+      event_mapping_version  TEXT NOT NULL DEFAULT 'v1',
+      normalization_version  TEXT NOT NULL DEFAULT 'v1',
+      source                 TEXT NOT NULL DEFAULT 'ga4_report',
+
+      synced_at_utc          TEXT NOT NULL DEFAULT (datetime('now')),
+      sync_run_id            TEXT,
+      created_at             TEXT DEFAULT (datetime('now')),
+      updated_at             TEXT DEFAULT (datetime('now')),
+
+      UNIQUE(store_id, property_id, range_start_date, range_end_date, raw_location_key, metrics_version, event_mapping_version)
+    )`);
+    w._save();
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_ga4geo_range_store_range ON ga4_geo_range_stats(store_id, property_id, range_start_date, range_end_date)');
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_ga4geo_range_store_district ON ga4_geo_range_stats(store_id, district_code, range_start_date, range_end_date)');
+    w._save();
+  } catch (e) { console.warn('[DB] ga4_geo_range_stats table:', e.message); }
+}
+
+function _initGa4GeoSyncRunsTable(w) {
+  try {
+    w._db.run(`CREATE TABLE IF NOT EXISTS ga4_geo_sync_runs (
+      id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+      store_id           TEXT NOT NULL,
+      property_id        TEXT,
+      sync_type          TEXT NOT NULL,
+      range_start_date   TEXT,
+      range_end_date     TEXT,
+
+      started_at_utc     TEXT NOT NULL DEFAULT (datetime('now')),
+      finished_at_utc    TEXT,
+
+      status             TEXT NOT NULL DEFAULT 'running',
+      rows_received      INTEGER NOT NULL DEFAULT 0,
+      rows_saved         INTEGER NOT NULL DEFAULT 0,
+      rows_unknown       INTEGER NOT NULL DEFAULT 0,
+      rows_overseas      INTEGER NOT NULL DEFAULT 0,
+      requests_used      INTEGER NOT NULL DEFAULT 0,
+
+      error_code         TEXT,
+      error_message_safe TEXT,
+
+      partial             INTEGER NOT NULL DEFAULT 0,
+      stale_fallback_used INTEGER NOT NULL DEFAULT 0,
+      source              TEXT NOT NULL DEFAULT 'ga4_geo_sync_service',
+      created_at          TEXT DEFAULT (datetime('now'))
+    )`);
+    w._save();
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_ga4geo_syncruns_store_time ON ga4_geo_sync_runs(store_id, started_at_utc)');
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_ga4geo_syncruns_store_type ON ga4_geo_sync_runs(store_id, sync_type, started_at_utc)');
+    w._save();
+  } catch (e) { console.warn('[DB] ga4_geo_sync_runs table:', e.message); }
+}
+
+// ============================================================
+// H1.4.12｜快閃取餐排程中心 × 多日期多地點場次 — Phase 1 / Phase 1.1 資料模型
+//
+// 原則（沿用專案既有 safe migration 慣例）：
+//   - 新表一律 CREATE TABLE IF NOT EXISTS + CREATE INDEX IF NOT EXISTS。
+//   - orders 既有欄位一律不動；只用 try/catch ALTER TABLE ADD COLUMN 補新欄位。
+//   - 絕不 DROP / 重建 / 清空既有 orders、settings、products 或任何既有資料表。
+//   - 所有新表都以 store_id 隔離，不使用 tenant_id（沿用專案既有慣例）。
+//   - 六張表逐一在 Reality Audit 中確認過現有結構（settings 的 key-value、
+//     既有 pickup_*_snapshot 欄位、既有 line_cart_handoff_tokens 等）皆無法
+//     安全承載「多場次、多地點、每場次獨立商品份數與競態安全扣減」的需求，
+//     因此六張表全部必要，細節見 H1.4.12_POPUP_PICKUP_DATA_MODEL.md。
+//
+// Phase 1.1 修正（見 H1.4.12_PHASE1_1_CORRECTION_REPORT.md）：
+//   1. popup_session_products.product_id / popup_order_allocations.product_id
+//      改為 INTEGER NOT NULL（對齊 products.id 型別）。若偵測到 Phase 1
+//      checkpoint 留下的舊版 TEXT schema，就地重建保留資料（settings 表
+//      複合 PK 重建的同一套手法：CREATE ..._new → 搬移資料 → DROP → RENAME）；
+//      若既有資料混有非整數值，明確拋錯，不靜默略過、不刪資料。
+//   2. popup_order_allocations 新增 UNIQUE(store_id, session_id, order_id,
+//      product_id) 資料庫層唯一保護；建立前先檢查既有重複，重複則明確拋錯。
+//   3. popup_pickup_enabled 改為對「目前資料庫裡所有 store」逐一 seed（而非
+//      寫死 store_001），已存在的值一律不覆蓋。
+//   4. 移除吞掉所有錯誤的外層大 try/catch：各建表/修復步驟失敗會直接向上
+//      拋出（讓 initDb() 明確失敗），並在整個 migration 結尾做 schema
+//      postcondition 驗證，任何缺漏一律拋錯，不允許「看起來啟動成功但其實
+//      漏了一部分」。
+// ============================================================
+
+function _popupMigrationStep(label, fn) {
+  try {
+    fn();
+  } catch (e) {
+    // 不吞錯誤：補上是哪一個 migration 步驟失敗的上下文後，原樣向上拋出，
+    // 讓 initDb() 明確失敗，而不是印一行 warning 就當作啟動成功。
+    const err = new Error(`[H1.4.12 popup pickup migration] 步驟「${label}」失敗：${e.message}`);
+    err.cause = e;
+    throw err;
+  }
+}
+
+function _initPopupPickupTables(w) {
+  _popupMigrationStep('popup_campaigns 建表', () => {
+    w._db.run(`CREATE TABLE IF NOT EXISTS popup_campaigns (
+      id            TEXT PRIMARY KEY,
+      store_id      TEXT NOT NULL,
+      public_code   TEXT NOT NULL,
+      name          TEXT NOT NULL DEFAULT '',
+      description   TEXT NOT NULL DEFAULT '',
+      image_url     TEXT NOT NULL DEFAULT '',
+      status        TEXT NOT NULL DEFAULT 'draft',
+      sort_order    INTEGER NOT NULL DEFAULT 0,
+      created_at    TEXT DEFAULT (datetime('now','localtime')),
+      updated_at    TEXT DEFAULT (datetime('now','localtime'))
+    )`);
+    w._save();
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_popup_campaigns_store ON popup_campaigns(store_id, status, sort_order)');
+    w._save();
+  });
+  _popupMigrationStep('popup_campaigns public_code 精確唯一索引驗證／修復', () => {
+    _ensureExactUniqueIndex(w, {
+      indexName: 'idx_popup_campaigns_public_code',
+      table: 'popup_campaigns',
+      columns: ['public_code'],
+      findDuplicatesSql: `SELECT public_code, COUNT(*) as c FROM popup_campaigns GROUP BY public_code HAVING COUNT(*) > 1`,
+    });
+  });
+
+  _popupMigrationStep('popup_locations 建表', () => {
+    w._db.run(`CREATE TABLE IF NOT EXISTS popup_locations (
+      id            TEXT PRIMARY KEY,
+      store_id      TEXT NOT NULL,
+      name          TEXT NOT NULL DEFAULT '',
+      place_id      TEXT NOT NULL DEFAULT '',
+      address       TEXT NOT NULL DEFAULT '',
+      address_note  TEXT NOT NULL DEFAULT '',
+      lat           REAL,
+      lng           REAL,
+      active        INTEGER NOT NULL DEFAULT 1,
+      created_at    TEXT DEFAULT (datetime('now','localtime')),
+      updated_at    TEXT DEFAULT (datetime('now','localtime'))
+    )`);
+    w._save();
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_popup_locations_store ON popup_locations(store_id, active)');
+    w._save();
+  });
+
+  _popupMigrationStep('popup_sessions 建表', () => {
+    // 場次地點資料於建立時複製，避免地點庫日後修改靜默變更已發布場次（規格 5.2）。
+    w._db.run(`CREATE TABLE IF NOT EXISTS popup_sessions (
+      id                  TEXT PRIMARY KEY,
+      store_id            TEXT NOT NULL,
+      campaign_id         TEXT NOT NULL,
+      public_code         TEXT NOT NULL,
+      name                TEXT NOT NULL DEFAULT '',
+      pickup_date         TEXT NOT NULL DEFAULT '',
+      pickup_start_time   TEXT NOT NULL DEFAULT '',
+      pickup_end_time     TEXT NOT NULL DEFAULT '',
+      order_open_at       TEXT NOT NULL DEFAULT '',
+      order_cutoff_at     TEXT NOT NULL DEFAULT '',
+      location_id         TEXT NOT NULL DEFAULT '',
+      place_name          TEXT NOT NULL DEFAULT '',
+      place_id            TEXT NOT NULL DEFAULT '',
+      address             TEXT NOT NULL DEFAULT '',
+      address_note        TEXT NOT NULL DEFAULT '',
+      lat                 REAL,
+      lng                 REAL,
+      status              TEXT NOT NULL DEFAULT 'draft',
+      product_scope       TEXT NOT NULL DEFAULT 'all_takeout',
+      max_orders          INTEGER NOT NULL DEFAULT 0,
+      sort_order          INTEGER NOT NULL DEFAULT 0,
+      revision            INTEGER NOT NULL DEFAULT 1,
+      created_at          TEXT DEFAULT (datetime('now','localtime')),
+      updated_at          TEXT DEFAULT (datetime('now','localtime'))
+    )`);
+    w._save();
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_popup_sessions_store ON popup_sessions(store_id, status, pickup_date)');
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_popup_sessions_campaign ON popup_sessions(campaign_id)');
+    w._save();
+  });
+  _popupMigrationStep('popup_sessions public_code 精確唯一索引驗證／修復', () => {
+    _ensureExactUniqueIndex(w, {
+      indexName: 'idx_popup_sessions_public_code',
+      table: 'popup_sessions',
+      columns: ['public_code'],
+      findDuplicatesSql: `SELECT public_code, COUNT(*) as c FROM popup_sessions GROUP BY public_code HAVING COUNT(*) > 1`,
+    });
+  });
+
+  _popupMigrationStep('popup_session_products 建表／product_id 型別修復（atomic）', () => {
+    _createOrRepairIntegerProductIdTable(w, {
+      table: 'popup_session_products',
+      createSql: `CREATE TABLE IF NOT EXISTS popup_session_products (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        store_id    TEXT NOT NULL,
+        session_id  TEXT NOT NULL,
+        product_id  INTEGER NOT NULL,
+        enabled     INTEGER NOT NULL DEFAULT 1,
+        quota_qty   INTEGER NOT NULL DEFAULT 0,
+        created_at  TEXT DEFAULT (datetime('now','localtime')),
+        updated_at  TEXT DEFAULT (datetime('now','localtime'))
+      )`,
+      // 舊 TEXT schema 重建時要搬移的欄位（順序需對齊 createSql）
+      columns: ['id', 'store_id', 'session_id', 'product_id', 'enabled', 'quota_qty', 'created_at', 'updated_at'],
+      // preflight 碰撞檢查鍵——必須跟下面 idx_popup_session_products_uniq 完全一致
+      uniqueKeyColumns: ['session_id', 'product_id'],
+      // 只有非唯一性、輔助查詢用的 index 在這裡建；唯一索引另外用
+      // _ensureExactUniqueIndex 統一處理（涵蓋「假同名 index」情境）。
+      otherIndexes: [
+        'CREATE INDEX IF NOT EXISTS idx_popup_session_products_store ON popup_session_products(store_id)',
+      ],
+    });
+  });
+  _popupMigrationStep('popup_session_products 精確唯一索引驗證／修復', () => {
+    _ensureExactUniqueIndex(w, {
+      indexName: 'idx_popup_session_products_uniq',
+      table: 'popup_session_products',
+      columns: ['session_id', 'product_id'],
+      findDuplicatesSql: `SELECT session_id, product_id, COUNT(*) as c FROM popup_session_products GROUP BY session_id, product_id HAVING COUNT(*) > 1`,
+    });
+  });
+
+  _popupMigrationStep('popup_order_allocations 建表／product_id 型別修復（atomic）', () => {
+    // status='active' 佔用份數；status='released' 已因取消/作廢釋放。
+    // 冪等釋放：釋放時一律用 UPDATE ... WHERE status='active'，只有真正從
+    // active 轉為 released 的那一次才算成功，重複呼叫不會重複改變任何列
+    // （這只證明「狀態轉換」冪等，不代表已完成份數扣減/負數保護的驗證——
+    // 後者屬於 Phase 3 扣減交易邏輯範圍，見 REALITY_AUDIT 的證據邊界說明）。
+    _createOrRepairIntegerProductIdTable(w, {
+      table: 'popup_order_allocations',
+      createSql: `CREATE TABLE IF NOT EXISTS popup_order_allocations (
+        id           INTEGER PRIMARY KEY AUTOINCREMENT,
+        store_id     TEXT NOT NULL,
+        session_id   TEXT NOT NULL,
+        order_id     TEXT NOT NULL,
+        product_id   INTEGER NOT NULL,
+        qty          INTEGER NOT NULL DEFAULT 0,
+        status       TEXT NOT NULL DEFAULT 'active',
+        created_at   TEXT DEFAULT (datetime('now','localtime')),
+        released_at  TEXT NOT NULL DEFAULT ''
+      )`,
+      columns: ['id', 'store_id', 'session_id', 'order_id', 'product_id', 'qty', 'status', 'created_at', 'released_at'],
+      uniqueKeyColumns: ['store_id', 'session_id', 'order_id', 'product_id'],
+      otherIndexes: [
+        'CREATE INDEX IF NOT EXISTS idx_popup_alloc_session_product ON popup_order_allocations(session_id, product_id, status)',
+        'CREATE INDEX IF NOT EXISTS idx_popup_alloc_order ON popup_order_allocations(order_id)',
+        'CREATE INDEX IF NOT EXISTS idx_popup_alloc_store ON popup_order_allocations(store_id)',
+      ],
+    });
+  });
+  _popupMigrationStep('popup_order_allocations 精確唯一索引驗證／修復（store_id+session_id+order_id+product_id）', () => {
+    _ensureExactUniqueIndex(w, {
+      indexName: 'idx_popup_alloc_unique',
+      table: 'popup_order_allocations',
+      columns: ['store_id', 'session_id', 'order_id', 'product_id'],
+      findDuplicatesSql: `
+        SELECT store_id, session_id, order_id, product_id, COUNT(*) as c
+        FROM popup_order_allocations
+        GROUP BY store_id, session_id, order_id, product_id
+        HAVING COUNT(*) > 1
+      `,
+    });
+  });
+
+  _popupMigrationStep('popup_session_change_logs 建表', () => {
+    w._db.run(`CREATE TABLE IF NOT EXISTS popup_session_change_logs (
+      id                     INTEGER PRIMARY KEY AUTOINCREMENT,
+      store_id               TEXT NOT NULL,
+      session_id             TEXT NOT NULL,
+      revision_before        INTEGER NOT NULL DEFAULT 0,
+      revision_after         INTEGER NOT NULL DEFAULT 0,
+      before_json            TEXT NOT NULL DEFAULT '{}',
+      after_json             TEXT NOT NULL DEFAULT '{}',
+      change_reason          TEXT NOT NULL DEFAULT '',
+      affected_order_count   INTEGER NOT NULL DEFAULT 0,
+      created_at             TEXT DEFAULT (datetime('now','localtime'))
+    )`);
+    w._save();
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_popup_change_logs_session ON popup_session_change_logs(session_id, created_at)');
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_popup_change_logs_store ON popup_session_change_logs(store_id)');
+    w._save();
+  });
+  // R51：快閃地點／場次的結構化地區欄位（縣市、行政區、郵遞區號）。只新增欄位，
+  // 不重建表、不刪資料，可重複執行。回填只用系統既有的台灣行政區權威資料對
+  // 地址做開頭精確比對（utils/popupRegion.parseRegionFromAddress），比對不到
+  // 就保持空白＝「地區待補」，不呼叫任何外部地理編碼服務。已有值的列不覆蓋。
+  _popupMigrationStep('R51 popup 地區欄位（city/district/postal_code）', () => {
+    const { parseRegionFromAddress } = require('./popupRegion');
+    ['popup_locations', 'popup_sessions'].forEach((table) => {
+      const cols = new Set(w.all(`PRAGMA table_info(${table})`).map((c) => c.name));
+      ['city', 'district', 'postal_code'].forEach((col) => {
+        if (!cols.has(col)) w._db.run(`ALTER TABLE ${table} ADD COLUMN ${col} TEXT NOT NULL DEFAULT ''`);
+      });
+      w._save();
+      const rows = w.all(`SELECT id, address, postal_code FROM ${table} WHERE (city IS NULL OR city='') AND (district IS NULL OR district='')`);
+      let changed = 0;
+      rows.forEach((r) => {
+        const hit = parseRegionFromAddress(r.address);
+        if (!hit) return;
+        w._db.run(`UPDATE ${table} SET city=?, district=?, postal_code=CASE WHEN postal_code IS NULL OR postal_code='' THEN ? ELSE postal_code END WHERE id=? AND (city IS NULL OR city='')`,
+          [hit.city, hit.district, hit.postal_code || '', r.id]);
+        changed += 1;
+      });
+      if (changed) w._save();
+    });
+  });
+  // 注意：schema postcondition 驗證（含 orders 九欄位）移到
+  // _runPopupPickupOrdersMigration() 執行完之後才做——orders 的九個欄位是在
+  // 那個函式裡才被 ALTER TABLE 加上，這裡（_initPopupPickupTables）只建立
+  // 六張快閃表，此時 orders 欄位還沒補上，太早驗證一定會誤判失敗。
+}
+
+// ── Phase 1.2：canonical 正整數字串判斷 ─────────────────────────────────
+// 只接受「0」或「不含前導零的正整數」，且必須落在 JS 安全整數範圍內（遠小於
+// SQLite INTEGER 實際可容納的 64-bit 範圍，但足以涵蓋任何實際商品 ID，選用
+// 更保守的邊界可避免 CAST 後在 JS 端計算/比較時失真）。明確拒絕：空白、正
+// 負號、小數點、前導零（'01'）、非數字字元、超出安全整數範圍的超長數字。
+const _CANONICAL_INT_RE = /^(0|[1-9][0-9]*)$/;
+function _isCanonicalIntegerString(v) {
+  if (typeof v !== 'string') return false;
+  if (!_CANONICAL_INT_RE.test(v)) return false;
+  const n = Number(v);
+  return Number.isSafeInteger(n) && n >= 0;
+}
+
+// ── Phase 1.2：TEXT → INTEGER 轉換前的完整 preflight ────────────────────
+// 1. 逐筆檢查 product_id 是否為 canonical 正整數字串；只要有一筆不是，明確
+//    拋錯，不嘗試「盡量轉換」。
+// 2. 即使全部 canonical，仍需檢查「轉型後在 uniqueKeyColumns 範圍內是否會
+//    產生重複鍵」——canonical 字串彼此不會碰撞（bijective），但這裡刻意保留
+//    獨立的碰撞檢查作為第二道防線，涵蓋任何 canonical 判斷本身可能有疏漏的
+//    情境，且明確對應規格要求的「驗證轉型後不會產生唯一鍵碰撞」。
+function _preflightIntegerConversion(w, table, uniqueKeyColumns) {
+  const rows = w.all(`SELECT id, product_id FROM ${table}`);
+  const badFormat = rows.filter((r) => !_isCanonicalIntegerString(String(r.product_id)));
+  if (badFormat.length > 0) {
+    const sample = badFormat.slice(0, 5).map((r) => `id=${r.id} product_id=${JSON.stringify(r.product_id)}`).join('; ');
+    throw new Error(
+      `${table} 有 ${badFormat.length} 筆 product_id 不是 canonical 正整數字串` +
+      `（拒絕空白、正負號、小數點、前導零如 '01'、非數字字元、超出安全整數範圍等情況），` +
+      `拒絕自動修復以避免資料損毀或轉型後失真。範例：${sample}。請先人工修正這些資料列後再重跑 migration。`
+    );
+  }
+
+  const groupCols = uniqueKeyColumns.map((c) => (c === 'product_id' ? 'CAST(product_id AS INTEGER)' : c));
+  const dupRows = w.all(`
+    SELECT ${groupCols.join(', ')}, COUNT(*) as c, GROUP_CONCAT(id) as ids
+    FROM ${table}
+    GROUP BY ${groupCols.join(', ')}
+    HAVING COUNT(*) > 1
+  `);
+  if (dupRows.length > 0) {
+    const sample = dupRows.slice(0, 5).map((r) => JSON.stringify(r)).join('; ');
+    throw new Error(
+      `${table} 轉換為 INTEGER 後會在 (${uniqueKeyColumns.join(', ')}) 產生重複鍵` +
+      `（例如不同 product_id 字串表示法碰撞成同一個整數值），拒絕自動修復以避免資料損毀。` +
+      `範例：${sample}。請先人工排查這些資料列後再重跑 migration。`
+    );
+  }
+}
+
+// ── 通用 helper：確保 <table>.product_id 是 INTEGER。────────────────────
+// 三種情況：
+//   A) 表不存在                      → 直接用新版 createSql 建立（INTEGER，一步到位）。
+//   B) 表已存在，product_id 已是 INTEGER → 什麼都不做（idempotent）。
+//   C) 表已存在，product_id 是「明確的 Phase 1 TEXT schema」→ preflight
+//      通過後，在單一 SQLite transaction 內完成整個重建（建新表→搬資料→
+//      驗證筆數與逐列資料→DROP 舊表→RENAME→驗證 schema），任一步驟失敗
+//      皆 ROLLBACK 且不呼叫 _save()，讓磁碟上的檔案維持修復前的狀態。
+//   D) 表已存在，product_id 是 REAL / BLOB / 無型別 / 其他未知型別 → 明確
+//      拋錯，拒絕自動修復（只允許修復明確辨識出的 Phase 1 TEXT schema）。
+//
+// 唯一索引（idx_popup_session_products_uniq / idx_popup_alloc_unique）刻意
+// 不在這裡建立，統一交給呼叫端接續呼叫 _ensureExactUniqueIndex()——這樣
+// 「全新安裝」「已是 INTEGER」「剛修復完成」三條路徑都會經過同一份「假同名
+// index」防護邏輯，不必各自重複實作一次。
+function _createOrRepairIntegerProductIdTable(w, opts) {
+  const { table, createSql, columns, uniqueKeyColumns, otherIndexes } = opts;
+
+  const existing = w.all(`PRAGMA table_info(${table})`);
+  const tableExists = existing.length > 0;
+
+  if (!tableExists) {
+    // 情況 A：全新安裝，直接用 INTEGER 版本建表。
+    w._db.run(createSql);
+    w._save();
+    otherIndexes.forEach((sql) => w._db.run(sql));
+    w._save();
+    return;
+  }
+
+  const productIdMeta = existing.find((c) => String(c.name).toLowerCase() === 'product_id');
+  if (!productIdMeta) {
+    throw new Error(`${table} 已存在但缺少 product_id 欄位，型別未知，無法安全判斷是否需要修復`);
+  }
+  const currentType = String(productIdMeta.type || '').toUpperCase();
+
+  if (currentType === 'INTEGER') {
+    // 情況 B：已經是正確型別，僅確保輔助 index 存在（idempotent）。
+    otherIndexes.forEach((sql) => w._db.run(sql));
+    w._save();
+    return;
+  }
+
+  if (currentType !== 'TEXT') {
+    // 情況 D：REAL / BLOB / 無型別 / 其他未知 schema——不是本函式能辨識的
+    // 「明確 Phase 1 TEXT schema」，一律拒絕自動修復。
+    throw new Error(
+      `${table}.product_id 目前型別為 ${currentType || '(無型別)'}，不是已知的 Phase 1 TEXT schema，` +
+      `拒絕自動修復（只允許修復明確辨識出的 TEXT → INTEGER 情境，避免對未知 schema 做出錯誤假設）。`
+    );
+  }
+
+  // 情況 C：偵測到明確的 Phase 1 TEXT schema，開始 preflight + atomic 重建。
+  console.warn(`[DB] ${table}: 偵測到 product_id 為 Phase 1 舊版 TEXT 型別，開始 preflight 檢查...`);
+  _preflightIntegerConversion(w, table, uniqueKeyColumns);
+  console.warn(`[DB] ${table}: preflight 通過，開始 atomic 重建為 INTEGER...`);
+
+  const newTable = `${table}_new_h1412`;
+  w._db.run('BEGIN');
+  try {
+    try { w._db.run(`DROP TABLE IF EXISTS ${newTable}`); } catch {}
+
+    const newCreateSql = createSql.replace(new RegExp(`CREATE TABLE IF NOT EXISTS ${table}`), `CREATE TABLE ${newTable}`);
+    w._db.run(newCreateSql);
+
+    const colList = columns.join(', ');
+    const selectList = columns.map((c) => (c === 'product_id' ? 'CAST(product_id AS INTEGER)' : c)).join(', ');
+    w._db.run(`INSERT INTO ${newTable} (${colList}) SELECT ${selectList} FROM ${table}`);
+
+    // 驗證搬移筆數。
+    const oldCount = w.get(`SELECT COUNT(*) as c FROM ${table}`).c;
+    const newCount = w.get(`SELECT COUNT(*) as c FROM ${newTable}`).c;
+    if (oldCount !== newCount) {
+      throw new Error(`資料搬移筆數不符：舊表 ${oldCount} 筆，新表 ${newCount} 筆`);
+    }
+
+    // 驗證逐列資料（不只驗證筆數）：以 id 為鍵，比對每個欄位（product_id 用
+    // CAST 後比較）在新表中是否完全一致，任何缺漏或不一致都視為失敗。
+    const rowCheckConds = columns
+      .map((c) => (c === 'product_id' ? `n.product_id IS NOT CAST(o.product_id AS INTEGER)` : `n.${c} IS NOT o.${c}`))
+      .join(' OR ');
+    const mismatch = w.get(`
+      SELECT COUNT(*) as c FROM ${table} o
+      LEFT JOIN ${newTable} n ON n.id = o.id
+      WHERE n.id IS NULL OR (${rowCheckConds})
+    `).c;
+    if (mismatch > 0) {
+      throw new Error(`資料搬移逐列驗證失敗：有 ${mismatch} 筆資料在新表中缺漏或欄位值不一致`);
+    }
+
+    w._db.run(`DROP TABLE ${table}`);
+    w._db.run(`ALTER TABLE ${newTable} RENAME TO ${table}`);
+
+    otherIndexes.forEach((sql) => w._db.run(sql));
+
+    // 交易內再次驗證型別（RENAME 後表名已還原成原名）。
+    const afterMeta = w.all(`PRAGMA table_info(${table})`);
+    const afterProductId = afterMeta.find((c) => String(c.name).toLowerCase() === 'product_id');
+    if (!afterProductId || String(afterProductId.type || '').toUpperCase() !== 'INTEGER') {
+      throw new Error(`${table} 重建後 product_id 型別驗證失敗，目前型別為 ${afterProductId ? afterProductId.type : '(欄位遺失)'}`);
+    }
+
+    w._db.run('COMMIT');
+  } catch (e) {
+    try { w._db.run('ROLLBACK'); } catch (e2) { /* ROLLBACK 本身失敗也不掩蓋原始錯誤 */ }
+    throw e;
+  }
+  // 只有 COMMIT 成功後才落地寫檔；任何失敗都在 ROLLBACK 之後拋出，此時記憶體
+  // 內的 sql.js Database 已經還原成交易前狀態，且因為還沒呼叫過 _save()，
+  // 磁碟上的檔案完全沒被觸碰，原表型別／資料／索引維持修復前原樣。
+  w._save();
+  console.warn(`[DB] ${table}: product_id 型別修復完成並已 commit，schema 已為 INTEGER`);
+}
+
+// ── Phase 1.2：index 精確定義查詢 helper（table/unique/欄位順序/欄位名稱）──
+function _getIndexActualDefinition(w, table, indexName) {
+  const list = w.all(`PRAGMA index_list(${table})`);
+  const found = list.find((r) => r.name === indexName);
+  if (!found) return null;
+  const info = w.all(`PRAGMA index_info(${indexName})`).slice().sort((a, b) => a.seqno - b.seqno);
+  return { unique: Number(found.unique) === 1, columns: info.map((r) => r.name) };
+}
+function _indexDefinitionMatches(actual, expectedColumns) {
+  if (!actual || !actual.unique) return false;
+  if (actual.columns.length !== expectedColumns.length) return false;
+  return actual.columns.every((c, i) => c === expectedColumns[i]);
+}
+
+// ── Phase 1.2：確保「精確定義」的 UNIQUE index 存在——不只看名稱。────────
+// 若同名 index 已存在但定義不符（非 UNIQUE、欄位數/順序/名稱不對，例如被
+// 舊版程式或人為操作建立的「假同名 index」)，DROP INDEX 本身不會遺失任何
+// 資料列（index 只是加速查詢用的衍生結構），因此可以安全地先 DROP 再依照
+// 期望定義重建；重建前一樣要先檢查底層資料有沒有重複，避免建出一個「看起
+// 來是 UNIQUE，但其實建立當下就選擇性忽略了重複資料」的假象。
+function _ensureExactUniqueIndex(w, opts) {
+  const { indexName, table, columns, findDuplicatesSql } = opts;
+  const actual = _getIndexActualDefinition(w, table, indexName);
+  if (_indexDefinitionMatches(actual, columns)) return; // 已經完全正確，idempotent no-op
+
+  if (actual) {
+    console.warn(
+      `[DB] index ${indexName}（table=${table}）定義不符期望：實際 unique=${actual.unique}, columns=[${actual.columns.join(',')}]，` +
+      `期望 unique=true, columns=[${columns.join(',')}]。DROP INDEX 不會遺失資料列，準備安全重建...`
+    );
+    w._db.run(`DROP INDEX ${indexName}`);
+  }
+
+  const dupRows = w.all(findDuplicatesSql);
+  if (dupRows.length > 0) {
+    const sample = dupRows.slice(0, 5).map((r) => JSON.stringify(r)).join('; ');
+    throw new Error(
+      `${table} 存在 ${dupRows.length} 組重複的 (${columns.join(', ')})，無法建立/修復 UNIQUE index ${indexName}，` +
+      `不會自動刪除任何資料。請先人工排查衝突資料。範例：${sample}`
+    );
+  }
+
+  w._db.run(`CREATE UNIQUE INDEX ${indexName} ON ${table}(${columns.join(', ')})`);
+  w._save();
+}
+
+// ── schema postcondition：啟動完成時必須確認六張表、必要 index（含精確定義：
+//    表、UNIQUE、欄位順序與名稱，不只看名稱是否存在）、orders 九欄位全部
+//    存在，任何缺漏一律拋錯（不允許「看起來啟動成功但其實漏了一部分」）。──
+function _verifyPopupPickupSchemaPostcondition(w) {
+  const requiredTables = [
+    'popup_campaigns', 'popup_locations', 'popup_sessions',
+    'popup_session_products', 'popup_order_allocations', 'popup_session_change_logs',
+  ];
+  const existingTables = new Set(w.all("SELECT name FROM sqlite_master WHERE type='table'").map((r) => r.name));
+  const missingTables = requiredTables.filter((t) => !existingTables.has(t));
+  if (missingTables.length > 0) {
+    throw new Error(`popup pickup schema postcondition 失敗：缺少資料表 ${missingTables.join(', ')}`);
+  }
+
+  const requiredUniqueIndexes = [
+    { name: 'idx_popup_campaigns_public_code', table: 'popup_campaigns', columns: ['public_code'] },
+    { name: 'idx_popup_sessions_public_code', table: 'popup_sessions', columns: ['public_code'] },
+    { name: 'idx_popup_session_products_uniq', table: 'popup_session_products', columns: ['session_id', 'product_id'] },
+    { name: 'idx_popup_alloc_unique', table: 'popup_order_allocations', columns: ['store_id', 'session_id', 'order_id', 'product_id'] },
+  ];
+  requiredUniqueIndexes.forEach(({ name, table, columns }) => {
+    const actual = _getIndexActualDefinition(w, table, name);
+    if (!actual) {
+      throw new Error(`popup pickup schema postcondition 失敗：缺少 index ${name}（table=${table}）`);
+    }
+    if (!_indexDefinitionMatches(actual, columns)) {
+      throw new Error(
+        `popup pickup schema postcondition 失敗：index ${name}（table=${table}）定義不符，` +
+        `實際 unique=${actual.unique} columns=[${actual.columns.join(',')}]，` +
+        `期望 unique=true columns=[${columns.join(',')}]`
+      );
+    }
+  });
+
+  const spCols = w.all('PRAGMA table_info(popup_session_products)');
+  const spProductId = spCols.find((c) => String(c.name).toLowerCase() === 'product_id');
+  if (!spProductId || String(spProductId.type || '').toUpperCase() !== 'INTEGER') {
+    throw new Error('popup pickup schema postcondition 失敗：popup_session_products.product_id 不是 INTEGER');
+  }
+
+  const allocCols = w.all('PRAGMA table_info(popup_order_allocations)');
+  const allocProductId = allocCols.find((c) => String(c.name).toLowerCase() === 'product_id');
+  if (!allocProductId || String(allocProductId.type || '').toUpperCase() !== 'INTEGER') {
+    throw new Error('popup pickup schema postcondition 失敗：popup_order_allocations.product_id 不是 INTEGER');
+  }
+
+  const orderCols = new Set(w.all('PRAGMA table_info(orders)').map((c) => c.name));
+  const requiredOrderCols = [
+    'pickup_type', 'popup_campaign_id', 'popup_session_id',
+    'popup_campaign_name_snapshot', 'popup_session_name_snapshot',
+    'popup_session_public_code_snapshot', 'popup_pickup_date_snapshot',
+    'popup_pickup_start_time_snapshot', 'popup_pickup_end_time_snapshot',
+  ];
+  const missingOrderCols = requiredOrderCols.filter((c) => !orderCols.has(c));
+  if (missingOrderCols.length > 0) {
+    throw new Error(`popup pickup schema postcondition 失敗：orders 缺少欄位 ${missingOrderCols.join(', ')}`);
+  }
+}
+
+// ── orders 向下相容欄位（規格 5.7）——安全、可重複執行的 ALTER TABLE，
+//    絕不影響既有一般外帶／外送訂單資料；backfill 只補「目前是空值」的列，
+//    重複執行不會覆蓋已經被本功能寫入過的 pickup_type。──────────────
+function _runPopupPickupOrdersMigration(w) {
+  const popupOrderCols = [
+    ['pickup_type',                          "TEXT DEFAULT ''"],
+    ['popup_campaign_id',                    "TEXT DEFAULT ''"],
+    ['popup_session_id',                     "TEXT DEFAULT ''"],
+    ['popup_campaign_name_snapshot',         "TEXT DEFAULT ''"],
+    ['popup_session_name_snapshot',          "TEXT DEFAULT ''"],
+    ['popup_session_public_code_snapshot',   "TEXT DEFAULT ''"],
+    ['popup_pickup_date_snapshot',           "TEXT DEFAULT ''"],
+    ['popup_pickup_start_time_snapshot',     "TEXT DEFAULT ''"],
+    ['popup_pickup_end_time_snapshot',       "TEXT DEFAULT ''"],
+  ];
+  popupOrderCols.forEach(([col, def]) => {
+    try { w._db.run(`ALTER TABLE orders ADD COLUMN ${col} ${def}`); w._save(); } catch {}
+  });
+
+  // Backfill（規格 5.7）：
+  //   舊外帶訂單 → pickup_type='store'
+  //   舊外送訂單 → pickup_type=''（維持空字串，不得誤標成門市自取）
+  // 條件限定 pickup_type 目前為空字串/NULL 時才補，天然具備重複執行安全性：
+  // 未來由快閃流程建立的訂單會在寫入當下就明確帶入 pickup_type='popup'，
+  // 不會被這段 backfill 覆蓋。
+  _popupMigrationStep('orders backfill（舊外帶）', () => {
+    w._db.run(`
+      UPDATE orders SET pickup_type='store'
+      WHERE (pickup_type IS NULL OR pickup_type='')
+        AND order_mode='takeout'
+    `);
+    w._save();
+  });
+
+  _popupMigrationStep('orders backfill（舊外送）', () => {
+    // 明確排除快閃訂單自己（保險：即使 order_mode 誤植為 delivery 也不動 popup 訂單）。
+    w._db.run(`
+      UPDATE orders SET pickup_type=''
+      WHERE order_mode='delivery'
+        AND (popup_session_id IS NULL OR popup_session_id='')
+        AND pickup_type != ''
+        AND pickup_type != 'popup'
+    `);
+    w._save();
+  });
+
+  _popupMigrationStep('orders popup index', () => {
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_orders_popup_session ON orders(store_id, popup_session_id)');
+    w._db.run('CREATE INDEX IF NOT EXISTS idx_orders_pickup_type ON orders(store_id, pickup_type)');
+    w._save();
+  });
+
+  // 快閃取餐總開關（規格 7.4，Phase 1.1 修正）：對「目前資料庫裡所有 store」
+  // 逐一 seed 預設值 '0'（INSERT OR IGNORE，已存在的值一律不覆蓋）。未來透過
+  // routes/superAdmin.js 建立的新店家，該路由本身也會在建立當下直接 seed
+  // 一次（見 routes/superAdmin.js 的 sd('popup_pickup_enabled','0')），不需
+  // 等到下次伺服器重啟才補上。正式的 line_order feature-gate 白名單／管理
+  // API 邏輯留到 Phase 2 實作 routes/popup-pickup.js 時一併處理。
+  _popupMigrationStep('popup_pickup_enabled 全店 seed', () => {
+    const stores = w.all('SELECT store_id FROM stores');
+    stores.forEach((row) => {
+      const sid = row.store_id;
+      if (!sid) return;
+      w._db.run("INSERT OR IGNORE INTO settings (store_id,key,value) VALUES (?, 'popup_pickup_enabled', '0')", [sid]);
+    });
+    w._save();
+  });
+
+  // 全部欄位/表/index 都處理完後，最後做一次完整 schema postcondition 驗證。
+  _popupMigrationStep('schema postcondition 驗證', () => {
+    _verifyPopupPickupSchemaPostcondition(w);
+  });
+}
+
+module.exports = { getDb, initDb, isDurableError, DurableCommitError, durabilityMetrics, cleanupStaleDurableTemps, getStorageInfo };
 
 // Note: migration_logs table is created on-demand in routes/migration.js
 // to keep backward compatibility with existing DB instances.

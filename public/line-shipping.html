@@ -107,7 +107,30 @@ img{max-width:100%;display:block}
 .ot{display:flex;justify-content:space-between;padding:8px 0;font-size:14px;font-weight:500;color:#777}
 .ot.total{font-size:17px;font-weight:700;color:var(--text);border-top:1px solid var(--bd);margin-top:4px;padding-top:10px}
 .free-hint{font-size:12px;color:var(--g);background:#e3f2fd;border-radius:6px;padding:6px 10px;margin:6px 0}
-.sub-btn{width:100%;padding:14px;background:var(--g);color:#fff;border-radius:var(--r);font-size:16px;font-weight:700;margin-top:12px}
+.sub-btn{width:100%;padding:14px;background:var(--g);color:#fff;border-radius:var(--r);font-size:16px;font-weight:700}
+/* fix18-10-hotfix30-B5-R5.4-G1.6-GA4-H1.4.7：兩階段結帳 stage 樣式（與 line-order.html 一致）。*/
+#cartStage,#checkoutStage{display:block}
+#cartStage[hidden],#checkoutStage[hidden]{display:none!important}
+/* H1.4.9：結帳頁「本次訂單摘要」──位於結帳表單上方，重用購物車權威金額，不建立第二套計價。*/
+.checkout-order-summary{background:#f5f8fc;border:1px solid var(--bd);border-radius:var(--r);padding:12px 14px;margin-bottom:14px}
+.checkout-order-summary__title{font-size:13px;font-weight:700;color:var(--gd);margin-bottom:8px}
+.checkout-order-summary__items{display:flex;flex-direction:column;gap:6px;margin-bottom:8px}
+.checkout-order-summary__item{display:flex;justify-content:space-between;gap:8px;font-size:13px;line-height:1.4}
+.checkout-order-summary__item-main{flex:1;min-width:0;overflow-wrap:anywhere}
+.checkout-order-summary__item-name{color:var(--text)}
+.checkout-order-summary__item-spec{color:var(--sub);font-size:12px}
+.checkout-order-summary__item-price{flex-shrink:0;color:var(--text);font-weight:600;white-space:nowrap}
+.checkout-order-summary__totals{border-top:1px dashed var(--bd);padding-top:8px;display:flex;flex-direction:column;gap:4px}
+.checkout-order-summary__row{display:flex;justify-content:space-between;font-size:13px;color:var(--sub)}
+.checkout-order-summary__row--grand{font-size:15px;font-weight:700;color:var(--text);border-top:1px solid var(--bd);padding-top:6px;margin-top:2px}
+.checkout-order-summary__pending{color:#e65100}
+.cart-stage-footer{position:sticky;bottom:0;left:0;right:0;background:#fff;padding:10px 16px calc(10px + env(safe-area-inset-bottom));border-top:1px solid var(--bd);z-index:2}
+.go-checkout-btn{width:100%;padding:14px;background:var(--g);color:#fff;border-radius:var(--r);font-size:16px;font-weight:700;cursor:pointer;border:none}
+.go-checkout-btn:disabled{background:#ccc;cursor:not-allowed}
+.continue-shopping-btn{width:100%;padding:12px;background:#fff;color:var(--g);border:1.5px solid var(--g);border-radius:var(--r);font-size:15px;font-weight:600;margin-top:10px;cursor:pointer}
+.checkout-stage-hd{display:flex;flex-direction:column;gap:6px;padding:14px 16px 4px}
+.back-to-cart-btn{align-self:flex-start;background:none;border:none;color:var(--g);font-size:14px;font-weight:600;padding:4px 0;cursor:pointer}
+.checkout-stage-title{font-size:16px;font-weight:700}
 .sub-btn:disabled{background:#ccc;cursor:not-allowed}
 .pb{padding-bottom:80px}
 .loading{text-align:center;padding:60px 20px;color:var(--sub)}
@@ -152,6 +175,7 @@ img{max-width:100%;display:block}
 .ship-cancelled-banner{background:#fce8e8;color:#b71c1c;text-align:center;padding:10px;border-radius:8px;font-weight:700;margin-bottom:14px}
 .track-btn{width:100%;padding:10px;margin-top:8px;background:#fff;color:var(--g);border:1.5px solid var(--g);border-radius:8px;font-size:13px;font-weight:700}
 </style>
+<link rel="stylesheet" href="/css/product-detail-modal.css">
 </head>
 <body>
 
@@ -200,60 +224,96 @@ img{max-width:100%;display:block}
 
 <div class="sheet" id="cartSheet">
   <div class="sheet-hd"><h3>🛒 宅配購物車</h3><div style="display:flex;gap:8px;align-items:center"><button class="close-btn" onclick="clearCartByUser()" title="清空購物車">🗑️</button><button class="close-btn" onclick="closeSheet()">✕</button></div></div>
-  <div id="cartItems" style="padding:0 16px"></div>
-  <div class="cf">
-    <div id="cartShipInfo" style="padding:0"></div>
-    <!-- hotfix22-C：優惠券輸入（與 line-order.html 相同流程，共用同一組 /api/coupons/validate） -->
-    <div class="fg" id="couponArea" style="display:none">
-      <label class="fl">🎟️ 優惠券代碼</label>
-      <div style="display:flex;gap:8px;align-items:center">
-        <input class="fi" id="couponInput" placeholder="輸入優惠券代碼（如 WELCOME30）" style="flex:1;text-transform:uppercase" oninput="this.value=this.value.toUpperCase()" onkeydown="if(event.key==='Enter'){event.preventDefault();applyCoupon();}">
-        <button id="couponApplyBtn" onclick="applyCoupon()" style="padding:10px 14px;background:#06C755;color:#fff;border:none;border-radius:8px;font-size:14px;font-weight:600;white-space:nowrap;flex-shrink:0;cursor:pointer">套用</button>
+
+  <!-- ══ 第一階段：購物車摘要 ══ -->
+  <div id="cartStage">
+    <div id="cartItems" style="padding:0 16px"></div>
+    <div class="cf" style="padding-bottom:88px">
+      <div id="cartShipInfo" style="padding:0"></div>
+      <!-- hotfix22-C：優惠券輸入（與 line-order.html 相同流程，共用同一組 /api/coupons/validate） -->
+      <div class="fg" id="couponArea" style="display:none">
+        <label class="fl">🎟️ 優惠券代碼</label>
+        <div style="display:flex;gap:8px;align-items:center">
+          <input class="fi" id="couponInput" placeholder="輸入優惠券代碼（如 WELCOME30）" style="flex:1;text-transform:uppercase" oninput="this.value=this.value.toUpperCase()" onkeydown="if(event.key==='Enter'){event.preventDefault();applyCoupon();}">
+          <button id="couponApplyBtn" onclick="applyCoupon()" style="padding:10px 14px;background:#06C755;color:#fff;border:none;border-radius:8px;font-size:14px;font-weight:600;white-space:nowrap;flex-shrink:0;cursor:pointer">套用</button>
+        </div>
+        <div id="couponMsg" style="font-size:12px;margin-top:4px;min-height:18px"></div>
+        <div id="couponAppliedRow" style="display:none;margin-top:4px;font-size:12px;color:#06C755;align-items:center;gap:8px">
+          <span id="couponAppliedText"></span>
+          <button onclick="clearCoupon()" style="background:none;border:1px solid #06C755;color:#06C755;border-radius:6px;padding:2px 8px;font-size:11px;cursor:pointer">清除優惠券</button>
+        </div>
       </div>
-      <div id="couponMsg" style="font-size:12px;margin-top:4px;min-height:18px"></div>
-      <div id="couponAppliedRow" style="display:none;margin-top:4px;font-size:12px;color:#06C755;align-items:center;gap:8px">
-        <span id="couponAppliedText"></span>
-        <button onclick="clearCoupon()" style="background:none;border:1px solid #06C755;color:#06C755;border-radius:6px;padding:2px 8px;font-size:11px;cursor:pointer">清除優惠券</button>
+      <div class="ot"><span>小計</span><span id="subtotalDisplay">$0</span></div>
+      <div id="discountRow" class="ot" style="display:none">
+        <span style="color:#06C755;font-weight:600">🎟️ 優惠折扣</span><span id="discountDisplay" style="color:#06C755;font-weight:600">-$0</span>
+      </div>
+      <div class="ot"><span>運費</span><span id="feeDisplay">$0</span></div>
+      <div id="freeHint" class="free-hint" style="display:none"></div>
+      <div id="minOrderWarn" class="min-order-warn" style="display:none"></div>
+      <div class="ot total"><span>應付金額</span><span id="orderTotal">$0</span></div>
+      <button type="button" class="continue-shopping-btn" id="continueShoppingBtn" onclick="closeSheet()">繼續選購</button>
+    </div>
+    <div class="cart-stage-footer" id="cartStageFooter">
+      <button type="button" class="go-checkout-btn" id="goCheckoutBtn" onclick="openCheckoutStep(event)">前往結帳｜NT$0</button>
+    </div>
+  </div>
+
+  <!-- ══ 第二階段：正式結帳表單 ══ -->
+  <div id="checkoutStage" hidden>
+    <div class="checkout-stage-hd">
+      <button type="button" class="back-to-cart-btn" id="backToCartBtn" onclick="backToCartStep()">← 返回購物車</button>
+      <h4 class="checkout-stage-title">填寫收件資料</h4>
+    </div>
+    <!-- H1.4.9：本次訂單摘要——顯示於結帳表單上方，金額一律讀取既有 authoritative
+         購物車/計價狀態（cartList()/calcFee() 等），不另外建立第二套價格公式。
+         內容由 renderCheckoutOrderSummary() 產生。 -->
+    <section class="checkout-order-summary" id="checkoutOrderSummary" aria-label="本次訂單摘要">
+      <div class="checkout-order-summary__title">🧾 本次訂單摘要</div>
+      <div class="checkout-order-summary__items" id="checkoutOrderSummaryItems"></div>
+      <div class="checkout-order-summary__totals" id="checkoutOrderSummaryTotals"></div>
+    </section>
+    <div class="cf" style="padding-bottom:88px">
+      <div class="fg"><label class="fl">收件人姓名 <span class="req">*</span></label><input class="fi" id="rName" placeholder="收件人姓名" oninput="debouncedPersistCart()"></div>
+      <div class="fr">
+        <div class="fg"><label class="fl">收件人手機 <span class="req">*</span></label><input class="fi" id="rPhone" placeholder="0912345678" type="tel" inputmode="numeric" autocomplete="tel" oninput="debouncedPersistCart()" onblur="phoneUtilsNormalizeField('rPhone')"><div class="fhint" style="font-size:12px;color:#888;margin-top:2px">台灣 +886｜請輸入 09 開頭，共 10 碼</div><div class="fpherr" id="rPhoneErr" style="display:none;color:#e53935;font-size:12px;margin-top:2px">請輸入正確的台灣手機號碼（09 開頭，共 10 碼）</div></div>
+        <div class="fg"><label class="fl">郵遞區號</label><input class="fi" id="rPostal" placeholder="郵遞區號" oninput="debouncedPersistCart()"></div>
+      </div>
+      <div class="fr">
+        <div class="fg"><label class="fl">縣市 <span class="req">*</span></label><input class="fi" id="rCity" placeholder="縣市" oninput="debouncedPersistCart()"></div>
+        <div class="fg"><label class="fl">鄉鎮市區 <span class="req">*</span></label><input class="fi" id="rDistrict" placeholder="鄉鎮市區" oninput="debouncedPersistCart()"></div>
+      </div>
+      <div class="fg"><label class="fl">詳細地址 <span class="req">*</span></label><input class="fi" id="rAddress" placeholder="詳細地址" oninput="debouncedPersistCart()"></div>
+      <div class="fg"><label class="fl">地址備註</label><input class="fi" id="rAddressNote" placeholder="例：管理室代收" oninput="debouncedPersistCart()"></div>
+
+      <div class="fg">
+        <label class="fl">希望到貨</label>
+        <div class="arrival-btns">
+          <button class="arrival-btn active" id="arrivalAsapBtn" onclick="setArrivalType('asap')">🚚 最快出貨</button>
+          <button class="arrival-btn" id="arrivalDateBtn" onclick="setArrivalType('date')">📅 指定日期</button>
+        </div>
+        <input class="fi" id="rArrivalDate" type="date" style="display:none" onchange="persistCart()">
+      </div>
+
+      <div class="fg">
+        <label class="fl">付款方式</label>
+        <div class="pay-btns" id="payBtns"></div>
+      </div>
+
+      <div class="fg"><label class="fl">備註</label><input class="fi" id="rNote" placeholder="給店家的話（選填）" oninput="debouncedPersistCart()"></div>
+      <!-- H1.4.10 Phase 4B：Recovery consent checkbox（與 line-order.html 完全一致，見該檔案對應註解）。 -->
+      <div class="fg" id="cartRecoveryConsentRow" style="display:none">
+        <label style="display:flex;align-items:flex-start;gap:8px;font-size:13px;color:#666;cursor:pointer">
+          <input type="checkbox" id="cartRecoveryConsentCheckbox" style="width:auto;margin-top:2px" onchange="onCartRecoveryConsentChange()">
+          <span>若本次尚未完成訂單，同意透過 LINE 提醒我一次</span>
+        </label>
+      </div>
+      <div class="fg" id="cartRecoveryConsentDisabledHint" style="display:none;font-size:12px;color:#999">
+        從官方 LINE 進入並辨識會員後，可啟用一次提醒。
       </div>
     </div>
-    <div class="ot"><span>小計</span><span id="subtotalDisplay">$0</span></div>
-    <div id="discountRow" class="ot" style="display:none">
-      <span style="color:#06C755;font-weight:600">🎟️ 優惠折扣</span><span id="discountDisplay" style="color:#06C755;font-weight:600">-$0</span>
+    <div class="cart-stage-footer" id="checkoutStageFooter">
+      <button class="sub-btn" id="submitBtn" onclick="submitOrder(event)">確認下單</button>
     </div>
-    <div class="ot"><span>運費</span><span id="feeDisplay">$0</span></div>
-    <div id="freeHint" class="free-hint" style="display:none"></div>
-    <div id="minOrderWarn" class="min-order-warn" style="display:none"></div>
-    <div class="ot total"><span>應付金額</span><span id="orderTotal">$0</span></div>
-
-    <div class="fg"><label class="fl">收件人姓名 <span class="req">*</span></label><input class="fi" id="rName" placeholder="收件人姓名" oninput="debouncedPersistCart()"></div>
-    <div class="fr">
-      <div class="fg"><label class="fl">收件電話 <span class="req">*</span></label><input class="fi" id="rPhone" placeholder="聯絡電話" type="tel" oninput="debouncedPersistCart()"></div>
-      <div class="fg"><label class="fl">郵遞區號</label><input class="fi" id="rPostal" placeholder="郵遞區號" oninput="debouncedPersistCart()"></div>
-    </div>
-    <div class="fr">
-      <div class="fg"><label class="fl">縣市 <span class="req">*</span></label><input class="fi" id="rCity" placeholder="縣市" oninput="debouncedPersistCart()"></div>
-      <div class="fg"><label class="fl">鄉鎮市區 <span class="req">*</span></label><input class="fi" id="rDistrict" placeholder="鄉鎮市區" oninput="debouncedPersistCart()"></div>
-    </div>
-    <div class="fg"><label class="fl">詳細地址 <span class="req">*</span></label><input class="fi" id="rAddress" placeholder="詳細地址" oninput="debouncedPersistCart()"></div>
-    <div class="fg"><label class="fl">地址備註</label><input class="fi" id="rAddressNote" placeholder="例：管理室代收" oninput="debouncedPersistCart()"></div>
-
-    <div class="fg">
-      <label class="fl">希望到貨</label>
-      <div class="arrival-btns">
-        <button class="arrival-btn active" id="arrivalAsapBtn" onclick="setArrivalType('asap')">🚚 最快出貨</button>
-        <button class="arrival-btn" id="arrivalDateBtn" onclick="setArrivalType('date')">📅 指定日期</button>
-      </div>
-      <input class="fi" id="rArrivalDate" type="date" style="display:none" onchange="persistCart()">
-    </div>
-
-    <div class="fg">
-      <label class="fl">付款方式</label>
-      <div class="pay-btns" id="payBtns"></div>
-    </div>
-
-    <div class="fg"><label class="fl">備註</label><input class="fi" id="rNote" placeholder="給店家的話（選填）" oninput="debouncedPersistCart()"></div>
-
-    <button class="sub-btn" id="submitBtn" onclick="submitOrder()">送出訂單</button>
   </div>
 </div>
 
@@ -305,13 +365,107 @@ img{max-width:100%;display:block}
 
 <script src="/js/analytics-attribution.js"></script>
 <script src="/js/analytics-platforms.js"></script>
-<script src="/js/line-member-gate.js"></script>
+<script src="/js/phone-utils.js?v=h1-4-10-phone-1"></script>
+<script src="/js/line-member-gate.js?v=h1-4-10-backend-reconcile-1"></script>
+<script src="/js/product-detail-modal.js?v=r54-4-mbv2-hf1-c6-2-pcaf"></script>
 <script>
 const params = new URLSearchParams(location.search);
 const STORE_ID = params.get('store_id') || '';
 let SHOP_DATA = null;
 let cart = {}; // product_id -> {product, qty}
 let arrivalType = 'asap';
+
+// R54.4／MBV2-HF1-C6.2（PAYMENT_RETURN_CART_FLOW_ANALYTICS_FIX）：本人訂單操作憑證（與 line-order.html 相同規則；
+// 依訂單 uuid 保存在本機，付款返回網址上的 order_tok 讀取後立即移除）
+function _c62OatKey(){ return 'line_order_action_tokens_v1_'+(STORE_ID||'store_001'); }
+function c62SaveActionToken(ref, tok){
+  try{
+    if(!/^[A-Za-z0-9-]{8,80}$/.test(String(ref||'')) || !/^oa1\.[A-Za-z0-9_-]{20,80}$/.test(String(tok||''))) return;
+    let m={}; try{ m=JSON.parse(localStorage.getItem(_c62OatKey())||'{}')||{}; }catch(e){ m={}; }
+    m[ref]={ t:tok, at:Date.now() };
+    const now=Date.now(); const ents=Object.entries(m).filter(([,v])=>v&&v.t&&now-Number(v.at||0)<45*86400e3).sort((a,b)=>b[1].at-a[1].at).slice(0,30);
+    localStorage.setItem(_c62OatKey(), JSON.stringify(Object.fromEntries(ents)));
+  }catch(e){}
+}
+function c62GetActionToken(ref){
+  try{ const m=JSON.parse(localStorage.getItem(_c62OatKey())||'{}')||{}; const v=m[String(ref||'')]; return (v && v.t && Date.now()-Number(v.at||0)<45*86400e3) ? v.t : null; }catch(e){ return null; }
+}
+// R54.4／MBV2-HF1-C6.2 PAYMENT_AUTH_CONVERSION_ASYNC_SCOPE_FIX：LINE 會員身分版本（遞增計數，不只比較字串）。
+//   - 本頁所有寫入／移除 line_member_session_* 的動作（LineMemberGate 儲存／清除、到期清除、登出、其他分頁的 storage 事件）
+//     只要 member_session 改變就 +1；同一會員重新儲存（只更新到期時間）不變。
+//   - 切到會員 B 再切回 A 也會經過兩次變更 → 版本已不同，舊操作無法重新取得資格。
+//   - 非同步操作（詳情加入、重新付款、重新查詢）在開始時記下版本，修改畫面／購物車／導向前再比對。
+var _c62MemEpoch = 0, _c62MemLast = {};
+function _c62IsMemKey(k){ return typeof k === 'string' && k.indexOf('line_member_session_') === 0; }
+function _c62MemSessOf(raw){ try{ var d = JSON.parse(raw || 'null'); return (d && d.member_session) ? String(d.member_session) : ''; }catch(e){ return ''; } }
+// FIRST_LOGIN_ASYNC_SCOPE_FIX：初始化快照與後續變更分開。
+//   _c62MemSeed：只在本段程式安裝時記下頁面啟動當下已存在的會員資料（不遞增）。
+//   _c62MemObserve：之後的任何觀察都與「上次值」比較；從未見過的鍵，上次值視為未登入（''），
+//   因此「原先沒有會員鍵／空值／沒有有效 member_session → 首次登入」一定遞增；同一 member_session 重複保存不遞增。
+function _c62MemSeed(k, raw){ _c62MemLast[k] = _c62MemSessOf(raw); }
+function _c62MemObserve(k, raw){
+  var s = _c62MemSessOf(raw);
+  var prev = Object.prototype.hasOwnProperty.call(_c62MemLast, k) ? _c62MemLast[k] : '';
+  _c62MemLast[k] = s;
+  if(prev !== s) _c62MemEpoch++;
+}
+(function _c62InstallMemberEpoch(){
+  try{
+    for(var i = 0; i < localStorage.length; i++){ var k = localStorage.key(i); if(_c62IsMemKey(k)) _c62MemSeed(k, localStorage.getItem(k)); }
+  }catch(e){}
+  try{
+    var SP = Storage.prototype;
+    if(!SP.__c62MemHooked){
+      var _set = SP.setItem, _rm = SP.removeItem, _clr = SP.clear;
+      SP.setItem = function(k, v){ var r = _set.apply(this, arguments); try{ if(this === window.localStorage && _c62IsMemKey(String(k))) _c62MemObserve(String(k), String(v)); }catch(e){} return r; };
+      SP.removeItem = function(k){ var r = _rm.apply(this, arguments); try{ if(this === window.localStorage && _c62IsMemKey(String(k))) _c62MemObserve(String(k), null); }catch(e){} return r; };
+      SP.clear = function(){ var r = _clr.apply(this, arguments); try{ if(this === window.localStorage) Object.keys(_c62MemLast).forEach(function(k){ _c62MemObserve(k, null); }); }catch(e){} return r; };
+      try{ Object.defineProperty(SP, '__c62MemHooked', { value: true }); }catch(e){ SP.__c62MemHooked = true; }
+    }
+  }catch(e){}
+  try{ window.addEventListener('storage', function(e){ try{ if(!e.key){ Object.keys(_c62MemLast).forEach(function(k){ _c62MemObserve(k, localStorage.getItem(k)); }); } else if(_c62IsMemKey(e.key)) _c62MemObserve(e.key, e.newValue); }catch(x){} }); }catch(e){}
+})();
+// 目前版本（同時補看一次實際儲存值，涵蓋未經本頁寫入的變更）
+function _c62MemEpochNow(){
+  try{
+    var seen = {};
+    for(var i = 0; i < localStorage.length; i++){ var k = localStorage.key(i); if(_c62IsMemKey(k)){ seen[k] = 1; _c62MemObserve(k, localStorage.getItem(k)); } }
+    Object.keys(_c62MemLast).forEach(function(k){ if(!seen[k]) _c62MemObserve(k, null); });
+  }catch(e){}
+  return _c62MemEpoch;
+}
+(function _c62CaptureOrderTokenFromUrl(){
+  try{
+    if(!params.has('order_tok')) return;
+    const tok=params.get('order_tok'), ref=params.get('order_ref');
+    if(ref && tok) c62SaveActionToken(ref, tok);
+    const p2=new URLSearchParams(location.search); p2.delete('order_tok');
+    const u=new URL(location.href); u.search=p2.toString();
+    window.history.replaceState(window.history.state, '', u.toString());
+  }catch(e){}
+})();
+let _c62ShipReturnMode=false; // 本次頁面是 LINE Pay 付款返回（成功／確認中）畫面：商品頁尚未初始化
+let _c62ShipReturnGen=0;
+
+// H1.4.10 Phase 4B：Recovery Token（見 public/line-order.html 對應註解，
+// 兩頁使用同一套 contract）。
+let _recoveryResumeToken='';
+let _recoveryWasLinePayCancel=false;
+let _recoveryResumeHandled=false;
+(function _captureRecoveryTokenFromUrl(){
+  try{
+    const rawToken=params.get('recovery_token');
+    if(rawToken){
+      _recoveryResumeToken=String(rawToken).trim().slice(0,200);
+      _recoveryWasLinePayCancel=params.get('linepay')==='cancel';
+      const cleanParams=new URLSearchParams(location.search);
+      cleanParams.delete('recovery_token');
+      const cleanUrl=new URL(location.href);
+      cleanUrl.search=cleanParams.toString();
+      window.history.replaceState({}, '', cleanUrl.toString());
+    }
+  }catch(e){ /* URL 清理失敗絕不可阻擋頁面載入 */ }
+})();
 let selectedPayment = '';
 // hotfix22-C：優惠券狀態（共用 /api/coupons/validate，與 line-order.html 相同結構）
 let appliedCoupon = null; // { code, discount_amount, coupon: {...} }
@@ -385,6 +539,10 @@ function _trackEvent(eventName, extra){
   if (eventName !== 'purchase') {
     try{
       const pp=(extra && extra.product_id) ? { content_ids:[String(extra.product_id)], content_type:'product' } : {};
+      // fix18-10-hotfix30-B5-R5.4-G1.6-GA4-H1.4.6：view_item 需要完整 GA4 items 陣列，
+      // 沿用既有 trackPlatformEvent() 分派，不新增第二套 gtag() 呼叫點。
+      if (extra && extra.items) pp.items = extra.items;
+      if (extra && extra.value !== undefined && extra.value !== null) pp.value = extra.value;
       AnalyticsPlatforms.trackPlatformEvent(eventName, pp);
     }catch(e){}
   }
@@ -393,9 +551,13 @@ function _trackEvent(eventName, extra){
 let _lineMemberGateConfig=null;
 function _buildLineMemberGateConfig(d){
   return {
-    liff_id:d.line_member_liff_id||'',
+    // H1.4.10 section 十二：冷藏宅配優先使用專屬 LIFF ID，未設定時 fallback
+    // 回線上點餐共用的 line_member_liff_id，不得寫死本店實際 LIFF ID。
+    liff_id:d.line_shipping_liff_id||d.line_member_liff_id||'',
     gate_enabled:d.line_member_gate_enabled==='1',
     gate_mode:d.line_member_gate_mode||'disabled',
+    // H1.4.10 section D：與 gate_enabled 完全分開的獨立開關（見 line-order.html 註解）。
+    auto_identify_enabled:d.line_member_auto_identify_enabled==='1',
     require_friend:d.line_member_require_friend==='1',
     allow_skip:d.line_member_allow_skip==='1',
     add_friend_url:d.add_friend_url||d.line_add_friend_url||d.line_member_add_friend_url||'',
@@ -404,28 +566,285 @@ function _buildLineMemberGateConfig(d){
     friend_button_text:d.line_member_friend_button_text||'加入官方帳號',
     login_button_text:d.line_member_login_button_text||'使用 LINE 登入',
     skip_button_text:d.line_member_skip_button_text||'略過',
+    // H1.4.10 hotfix30-B5-R5.4-FRIEND-LIVE（TASK 4／Security Gate 3）：與
+    // line-order.html 同一套 Safe Client Diagnostic Mode 開關。
+    friend_diagnostic_enabled:d.line_member_friend_diagnostic_enabled==='1',
   };
 }
 function _gateIds(){ return { visitor_id:_getVisitorId(), session_id:_getSessionId(), cart_id:_getCartId(false), order_mode:'shipping', attribution:_getAnalyticsContext() }; }
 async function _initLineMemberGateFromShopData(d){
   _lineMemberGateConfig=_buildLineMemberGateConfig(d);
-  if(!_lineMemberGateConfig.gate_enabled || _lineMemberGateConfig.gate_mode==='disabled') return;
+  // H1.4.10 section E：shouldInitLiff = gate_enabled OR auto_identify_enabled
+  // （宅配頁沒有 cart_token handoff 流程，見 line-order.html 對應註解）。
+  // H1.4.10 Phase 2：friend_entry／friend_checkout 不需要 LIFF（免登入），
+  // gate_enabled 本身已經涵蓋這兩種 mode 的情況，這裡不需要額外判斷。
+  const shouldInitLiff=_lineMemberGateConfig.gate_enabled || _lineMemberGateConfig.auto_identify_enabled;
+  if(shouldInitLiff && !(_lineMemberGateConfig.gate_mode==='disabled' && !_lineMemberGateConfig.auto_identify_enabled)){
   let gateState=null;
-  try{ gateState=await LineMemberGate.initLineMemberGate({ store_id:STORE_ID, liff_id:_lineMemberGateConfig.liff_id }, _gateIds(), _trackEvent); }catch(e){ return; }
-  if(_lineMemberGateConfig.gate_mode==='entry'){
+  const skipLoginCallback=!_lineMemberGateConfig.gate_enabled;
+  try{ gateState=await LineMemberGate.initLineMemberGate({ store_id:STORE_ID, liff_id:_lineMemberGateConfig.liff_id }, _gateIds(), _trackEvent, { skipLoginCallback }); }catch(e){ gateState=null; }
+  if(_lineMemberGateConfig.gate_enabled && _lineMemberGateConfig.gate_mode==='entry'){
     LineMemberGate.requireMemberOnEntry(STORE_ID, _lineMemberGateConfig, _gateIds(), _trackEvent);
   }
+  // H1.4.10 REQUIRED LINE FRIEND GATE：進站要求加入官方 LINE（免登入・
+  // 不可略過），規則與 line-order.html 完全一致（見該檔案對應註解）。
+  if(_lineMemberGateConfig.gate_enabled && _lineMemberGateConfig.gate_mode==='friend_entry_required'){
+    try{ LineMemberGate.requireFriendOnEntryNoLogin(STORE_ID, _lineMemberGateConfig, _gateIds(), _trackEvent); }catch(e){}
+  }
+  // H1.4.10 section D/E/F：被動辨識，規則與 line-order.html 完全一致。
+  if(_lineMemberGateConfig.auto_identify_enabled){
+    try{
+      const passiveResult=await LineMemberGate.tryPassiveLiffIdentification(STORE_ID, _lineMemberGateConfig, _gateIds(), _trackEvent);
+      if(passiveResult && passiveResult.ok){ _linkLineMemberContext('liff_auto_identify_success'); }
+    }catch(e){ /* 被動辨識失敗絕不可阻擋點餐流程 */ }
+  }
+  // H1.4.10 HISTORICAL-FRIEND-FIRST-TOUCH：規則與 line-order.html 完全一致，
+  // 共用同一 LineMemberGate.triggerHistoricalFriendSync()（同一 SSOT）。
+  try{ await LineMemberGate.triggerHistoricalFriendSync(STORE_ID); }catch(e){ /* best-effort，絕不可阻擋宅配下單流程 */ }
   // fix18-10-hotfix25：checkout 模式下，剛從 LINE 登入導回並自動完成驗證時，
   // 收件人/電話/地址/備註已由既有 restoreCart() 還原機制保留，這裡把宅配購物車
   // 面板重新打開，客人只需再按一次「送出訂單」即可完成，不需重新輸入資料。
   const cbResult=gateState&&gateState.loginCallbackResult;
   if(_lineMemberGateConfig.gate_mode==='checkout' && cbResult && cbResult.ok && cbResult.autoVerified){
-    try{ if(Object.keys(cart||{}).length) openCartSheet(); }catch(e){}
+    try{ if(Object.keys(cart||{}).length) openCartSheet({step:'checkout'}); }catch(e){}
+  }
+  }
+  // hotfix30-FRIEND-SECRET-UX（見 line-order.html 對應註解）：Guide 評估前
+  // 先 await 一次可信任好友狀態 refresh。這裡本來就在 async 函式內，可以
+  // 安全 await；maybeShowFriendEntryGuide()／…CheckoutGuide() 仍是同步 API。
+  const _isFriendOnlyMode=_lineMemberGateConfig.gate_mode==='friend_entry' || _lineMemberGateConfig.gate_mode==='friend_checkout'
+    || _lineMemberGateConfig.gate_mode==='friend_entry_required' || _lineMemberGateConfig.gate_mode==='friend_checkout_required';
+  if(_lineMemberGateConfig.gate_enabled && _isFriendOnlyMode){
+    try{ await LineMemberGate.refreshAuthoritativeFriendState(STORE_ID); }catch(e){}
+  }
+  // H1.4.10 hotfix30-B5-R5.4-FRIEND-LIVE（TASK 4）：Safe Client Diagnostic
+  // Mode，與 line-order.html 對應邏輯一致。
+  try{ LineMemberGate.maybeShowFriendDiagnosticPanel(STORE_ID, _lineMemberGateConfig); }catch(e){}
+  // H1.4.10 Phase 2：friend_entry 進站引導（見 line-order.html 對應註解）。
+  if(_lineMemberGateConfig.gate_enabled && _lineMemberGateConfig.gate_mode==='friend_entry'){
+    try{ LineMemberGate.maybeShowFriendEntryGuide(STORE_ID, _lineMemberGateConfig, _gateIds(), _trackEvent); }catch(e){}
   }
 }
 function _currentMemberSession(){
   try{ const s=LineMemberGate.getMemberSession(STORE_ID); return s?s.member_session:null; }catch(e){ return null; }
 }
+// H1.4.10 section I：與 line-order.html 完全一致的補綁定邏輯（見該檔案註解）。
+function _linkLineMemberContext(reasonTag){
+  try{
+    const memberSession=_currentMemberSession();
+    if(!memberSession) return;
+    const cartId=_getCartId(false)||'';
+    const sigKey='line_link_context_sig_'+STORE_ID;
+    const signature=memberSession.slice(-24)+'|'+cartId;
+    let lastSig='';
+    try{ lastSig=sessionStorage.getItem(sigKey)||''; }catch(e){}
+    if(lastSig===signature) return;
+    try{ sessionStorage.setItem(sigKey,signature); }catch(e){}
+    fetch(apiUrl('/api/line-member/link-context'),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
+      member_session:memberSession, visitor_id:_getVisitorId(), session_id:_getSessionId(), cart_id:cartId,
+    })}).then(r=>r.json()).then(json=>{
+      _trackEvent('line_member_context_linked',{metadata:{
+        page_type:'shipping', reason_code: json&&json.success ? undefined : 'context_missing',
+        has_cart: !!cartId,
+      }});
+    }).catch(()=>{});
+  }catch(e){ /* 補綁定失敗絕不可阻擋下單流程 */ }
+}
+
+// H1.4.10 Phase 4B：Cart Recovery Consent UI（與 line-order.html 完全一致的
+// contract，見該檔案對應註解）。
+function updateCartRecoveryConsentUI(){
+  try{
+    const row=document.getElementById('cartRecoveryConsentRow');
+    const hint=document.getElementById('cartRecoveryConsentDisabledHint');
+    const cb=document.getElementById('cartRecoveryConsentCheckbox');
+    if(!row||!hint||!cb) return;
+    const s=(SHOP_DATA&&SHOP_DATA.settings)||{};
+    const recoveryOn=s.cart_recovery_enabled==='1' && s.cart_recovery_line_enabled==='1';
+    if(!recoveryOn){ row.style.display='none'; hint.style.display='none'; cb.disabled=true; cb.checked=false; return; }
+    const hasSession=!!_currentMemberSession();
+    const hasCart=!!_getCartId(false);
+    if(hasSession && hasCart){
+      row.style.display='';
+      hint.style.display='none';
+      cb.disabled=false;
+    } else {
+      row.style.display='none';
+      hint.style.display=hasCart?'block':'none';
+      cb.disabled=true;
+      cb.checked=false;
+    }
+  }catch(e){ /* UI 更新失敗絕不可阻擋下單流程 */ }
+}
+async function onCartRecoveryConsentChange(){
+  const cb=document.getElementById('cartRecoveryConsentCheckbox');
+  if(!cb) return;
+  const desired=cb.checked;
+  const memberSession=_currentMemberSession();
+  const cartId=_getCartId(false);
+  if(!memberSession || !cartId){ cb.checked=!desired; return; }
+  try{
+    const res=await fetch(apiUrl('/api/cart-recovery/consent'),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
+      member_session:memberSession, cart_id:cartId, visitor_id:_getVisitorId(), session_id:_getSessionId(), consent:desired,
+    })});
+    const json=await res.json();
+    if(!json||!json.success){ cb.checked=!desired; }
+  }catch(e){ cb.checked=!desired; }
+}
+
+// ══════════════════════════════════════════════════════════════════
+// H1.4.10 Phase 4B：Frontend Recovery Resume（與 line-order.html 完全一致
+// 的 contract，見該檔案對應註解；這裡只是沿用 shipping 頁自己既有的
+// SHIP_CART_KEY／restoreCart()／openCartSheet() 實作，不 import line-order
+// 的 global helper）。
+// ══════════════════════════════════════════════════════════════════
+function showRecoveryNotice(kind, message){
+  try{
+    const existing=document.getElementById('recoveryNoticeOverlay');
+    if(existing) existing.remove();
+    const overlay=document.createElement('div');
+    overlay.id='recoveryNoticeOverlay';
+    overlay.style.cssText='position:fixed;inset:0;z-index:99997;background:rgba(0,0,0,.5);display:flex;align-items:flex-end;justify-content:center;padding:16px;padding-bottom:calc(16px + env(safe-area-inset-bottom, 0px));';
+    overlay.innerHTML=`
+      <div style="background:#fff;border-radius:16px;max-width:400px;width:100%;padding:20px;text-align:center;box-shadow:0 8px 30px rgba(0,0,0,.2)">
+        <p style="margin:0 0 16px;color:#333;font-size:14px;white-space:pre-line"></p>
+        <button id="recoveryNoticeCloseBtn" style="width:100%;padding:12px;border:0;border-radius:10px;background:#06C755;color:#fff;font-size:15px;font-weight:600;cursor:pointer">知道了</button>
+      </div>`;
+    overlay.querySelector('p').textContent=String(message||'').slice(0,200);
+    document.body.appendChild(overlay);
+    const closeBtn=document.getElementById('recoveryNoticeCloseBtn');
+    if(closeBtn) closeBtn.addEventListener('click', ()=>{ overlay.remove(); });
+  }catch(e){}
+}
+function _mapRecoveryRestoreFailureMessage(reason){
+  const map={
+    expired:'這個提醒連結已失效，可能訂單已完成或連結已過期。',
+    consumed:'這個提醒連結已失效，可能訂單已完成或連結已過期。',
+    cancelled:'這個提醒連結已失效，可能訂單已完成或連結已過期。',
+    already_completed:'這個提醒連結已失效，可能訂單已完成或連結已過期。',
+    wrong_page:'無法在目前頁面恢復這筆購物車。',
+    member_not_identified:'無法驗證 LINE 會員身分，請從原 LINE 提醒訊息重新開啟。',
+    uid_mismatch:'無法驗證 LINE 會員身分，請從原 LINE 提醒訊息重新開啟。',
+    not_found:'這個提醒連結已失效，可能訂單已完成或連結已過期。',
+    invalid_target:'這個提醒連結已失效，可能訂單已完成或連結已過期。',
+  };
+  return map[reason]||'目前無法恢復這筆購物車，請稍後再試。';
+}
+function _mapRecoveryPaymentFailureMessage(reason){
+  const map={
+    payment_request_in_progress:'付款頁正在建立，請稍候。',
+    already_paid:'這筆訂單已完成付款。',
+    already_converted:'這筆訂單已完成付款。',
+    payment_under_review:'這筆訂單的付款結果確認中，請勿重複付款，可稍後查詢訂單狀態。',
+    order_not_payable:'這筆訂單已取消，無法付款。',
+    payment_method_mismatch:'這筆訂單不是 LINE Pay 付款。',
+    order_owner_mismatch:'無法確認是下單者本人，請以下單時的 LINE 會員登入或聯絡店家協助。',
+  };
+  return map[reason]||'目前無法建立付款頁，請稍後再試。';
+}
+async function _applyRecoveryCart(cartItems){
+  const cartQtyMap={};
+  (cartItems||[]).forEach(it=>{ cartQtyMap[it.product_id]=it.qty; });
+  let _existing=null;
+  try{ _existing=JSON.parse(localStorage.getItem(SHIP_CART_KEY)||'null'); }catch(e){}
+  const cartData=Object.assign({}, _existing||{}, {
+    version:1, store_id:STORE_ID,
+    session_id:_getSessionId(), visitor_id:_getVisitorId(),
+    cart_created_at:(_existing&&_existing.cart_created_at)||Date.now(), cart_updated_at:Date.now(),
+    cart:cartQtyMap, order_mode:'shipping',
+  });
+  localStorage.setItem(SHIP_CART_KEY, JSON.stringify(cartData));
+  await restoreCart();
+}
+function _navigateRecoveryPayment(url){
+  window.location.href = url;
+}
+function _showPaymentRecoveryPanel(){
+  try{
+    const existing=document.getElementById('recoveryPaymentPanel');
+    if(existing) existing.remove();
+    const overlay=document.createElement('div');
+    overlay.id='recoveryPaymentPanel';
+    overlay.style.cssText='position:fixed;inset:0;z-index:99996;background:rgba(0,0,0,.5);display:flex;align-items:flex-end;justify-content:center;padding:16px;padding-bottom:calc(16px + env(safe-area-inset-bottom, 0px));';
+    overlay.innerHTML=`
+      <div style="background:#fff;border-radius:16px;max-width:400px;width:100%;padding:20px;text-align:center;box-shadow:0 8px 30px rgba(0,0,0,.2)">
+        <h3 style="margin:0 0 8px;font-size:17px">LINE Pay 付款尚未完成</h3>
+        <p style="margin:0 0 16px;color:#666;font-size:14px">如果仍要完成這筆訂單，可以繼續前往 LINE Pay。</p>
+        <button id="recoveryPaymentPrimaryBtn" style="width:100%;padding:12px;border:0;border-radius:10px;background:#06C755;color:#fff;font-size:15px;font-weight:600;margin-bottom:8px;cursor:pointer">繼續 LINE Pay 付款</button>
+        <button id="recoveryPaymentSecondaryBtn" style="width:100%;padding:10px;border:0;background:transparent;color:#999;font-size:13px;cursor:pointer">稍後再說</button>
+      </div>`;
+    document.body.appendChild(overlay);
+    const primaryBtn=document.getElementById('recoveryPaymentPrimaryBtn');
+    const secondaryBtn=document.getElementById('recoveryPaymentSecondaryBtn');
+    if(primaryBtn) primaryBtn.addEventListener('click', async ()=>{
+      if(primaryBtn.disabled) return;
+      primaryBtn.disabled=true; primaryBtn.textContent='處理中…';
+      try{
+        const res=await fetch(apiUrl('/api/cart-recovery/resume-payment'),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
+          member_session:_currentMemberSession(), recovery_token:_recoveryResumeToken,
+        })}).then(r=>r.json());
+        if(res && res.success && res.payment_url){
+          _navigateRecoveryPayment(res.payment_url);
+          return;
+        }
+        primaryBtn.disabled=false; primaryBtn.textContent='繼續 LINE Pay 付款';
+        showRecoveryNotice('payment_failure', _mapRecoveryPaymentFailureMessage(res&&res.reason));
+      }catch(e){
+        primaryBtn.disabled=false; primaryBtn.textContent='繼續 LINE Pay 付款';
+        showRecoveryNotice('payment_failure', '目前無法建立付款頁，請稍後再試。');
+      }
+    });
+    if(secondaryBtn) secondaryBtn.addEventListener('click', ()=>{ overlay.remove(); });
+  }catch(e){}
+}
+async function _handleRecoveryRestore(memberSession){
+  try{
+    const res=await fetch(apiUrl('/api/cart-recovery/restore'),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
+      member_session:memberSession, recovery_token:_recoveryResumeToken, page_type:'line_shipping',
+    })}).then(r=>r.json());
+    if(!res || !res.success){
+      showRecoveryNotice('restore_failure', _mapRecoveryRestoreFailureMessage(res&&res.reason));
+      return;
+    }
+    if(res.resume_type==='payment'){
+      _showPaymentRecoveryPanel();
+      return;
+    }
+    await _applyRecoveryCart(res.cart&&res.cart.items);
+    if(res.resume_type==='checkout'){
+      openCartSheet({step:'checkout'});
+    } else {
+      openCartSheet({silent:true});
+    }
+  }catch(e){}
+}
+async function _handleRecoveryCancelReturn(memberSession){
+  try{
+    const res=await fetch(apiUrl('/api/cart-recovery/payment-cancelled'),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
+      member_session:memberSession, recovery_token:_recoveryResumeToken,
+    })}).then(r=>r.json());
+    if(!res || !res.success){
+      showRecoveryNotice('restore_failure', _mapRecoveryRestoreFailureMessage(res&&res.reason));
+      return;
+    }
+    _showPaymentRecoveryPanel();
+  }catch(e){}
+}
+async function handleRecoveryResumeFromUrl(){
+  if(_recoveryResumeHandled || !_recoveryResumeToken) return;
+  _recoveryResumeHandled=true;
+  const memberSession=_currentMemberSession();
+  if(!memberSession){
+    showRecoveryNotice('identity','無法驗證 LINE 會員身分，請從原 LINE 提醒訊息重新開啟。');
+    return;
+  }
+  if(_recoveryWasLinePayCancel){
+    await _handleRecoveryCancelReturn(memberSession);
+    return;
+  }
+  await _handleRecoveryRestore(memberSession);
+}
+
 function _analyticsPayloadForOrder(){
   const fields=_getAnalyticsContext();
   const orderAttr=(function(){ try{ return AnalyticsAttribution.buildOrderAnalyticsContext(STORE_ID); }catch(e){ return {first_touch:null,last_touch:null}; } })();
@@ -463,8 +882,10 @@ function _firePurchaseOnce(order){
   }catch(e){ /* Pixel/GA4 失敗不影響訂單，訂單本身已經成立 */ }
 }
 function _trackAddToCart(id, qtyDelta){
+  const _hadCartIdBefore=!!_getCartId(false);
   _getCartId(true);
   _trackEvent('add_to_cart',{product_id:Number(id), quantity:Math.max(1,Number(qtyDelta)||1)});
+  if(!_hadCartIdBefore){ try{ _linkLineMemberContext('first_cart_id_created'); }catch(e){} }
 }
 function _trackRemoveFromCart(id, qtyDelta){
   _trackEvent('remove_from_cart',{product_id:Number(id), quantity:Math.max(1,Number(qtyDelta)||1)});
@@ -491,42 +912,75 @@ function toast(msg) {
   setTimeout(() => t.classList.remove('show'), 2200);
 }
 
+// H1.4.10 PHONE-VALIDATION：blur 時 normalize 顯示，authoritative validation 仍在
+// submit 時執行。單一 PhoneUtils 來源，不在此另外撰寫任何 regex。
+function phoneUtilsNormalizeField(fieldId) {
+  const el = document.getElementById(fieldId); if (!el || typeof window.PhoneUtils === 'undefined') return;
+  const errEl = document.getElementById(fieldId + 'Err');
+  const v = el.value.trim();
+  if (!v) { if (errEl) errEl.style.display = 'none'; return; }
+  const r = window.PhoneUtils.normalizeTaiwanMobile(v);
+  if (r.valid) { el.value = r.local; if (errEl) errEl.style.display = 'none'; }
+}
+
 // hotfix22-B：冷藏宅配 LINE Pay 正式付款流程已確認可用（見 routes/line-shipping.js 與
 // routes/linepay.js），移除舊版「尚未串接」阻擋提示。
 
 async function init() {
   // ── hotfix22-B：LINE Pay 導回結果處理（宅配專用，導回本頁而非 line-order.html）──
   const _lpP = new URLSearchParams(window.location.search);
+  if (_lpP.get('linepay') === 'success' || _lpP.get('linepay') === 'pending') _c62ShipReturnMode = true; // C6.2
   if (_lpP.get('linepay') === 'success') {
-    // hotfix22-F：LINE Pay 付款成功才是清空購物車的時機，這裡才真正清除 localStorage
-    clearCartStorage();
+    // R54.4／MBV2-HF1-C5.4：返回網址不是付款證據；以伺服器訂單的 payment_display 決定顯示。
+    // 只有伺服器確認已付款才清空購物車（hotfix22-F）與觸發 Purchase；查詢失敗時顯示「付款結果確認中」。
     document.getElementById('loading').style.display = 'none';
     const orderNo = _lpP.get('order') || '';
+    const reviewHtml = '<div id="lpPendingNotice" style="color:#b45309;font-weight:700;font-size:16px;text-align:center;padding:20px;line-height:1.6">⏳ 付款結果確認中<br><span style="font-weight:400;font-size:14px;color:#555">請勿重複付款。店家確認後訂單狀態會更新，可稍後查詢訂單。</span></div>';
     try {
-      const qres = await apiGet(`/api/line-shipping/order/${encodeURIComponent(orderNo)}`);
-      if (qres.success) {
+      const _ref = _lpP.get('order_ref') || ''; // C5.1：以訂單唯一識別精確取單
+      const _gen = _c62ShipReturnGen;
+      const qres = await apiGet(`/api/line-shipping/order/${encodeURIComponent(orderNo)}${_ref ? '?ref=' + encodeURIComponent(_ref) : ''}`);
+      if (_gen !== _c62ShipReturnGen) return; // C6.2：顧客已按「繼續選購」離開 → 舊回應不改畫面、不清空購物車
+      const pd = qres && qres.success && qres.data ? qres.data.payment_display : null;
+      if (qres.success && pd && pd.state === 'paid') {
+        if (!_c62IsShipRepayOf(_ref)) clearCartStorage();
         showSuccess(qres.data);
         // fix18-10-hotfix23-D：LINE Pay callback 沒有金額，一律用後端查詢回來的權威
         // total／items 觸發 Purchase，且用 order_number 去重，避免重整頁面重複計算。
         _firePurchaseOnce(qres.data);
-      }
-      else {
+      } else if (qres.success && pd && pd.state !== 'under_review') {
+        showSuccess(qres.data); // 顯示伺服器實際付款狀態（例如付款失敗、待退款），不顯示成功、不清空購物車
+      } else {
         document.getElementById('sucOrderNo').textContent = orderNo;
-        document.getElementById('sucDetail').innerHTML = '<div style="color:#06C755;font-weight:700;font-size:16px;text-align:center;padding:20px">💚 LINE Pay 付款成功！宅配訂單已建立。</div>';
+        document.getElementById('sucDetail').innerHTML = reviewHtml;
         document.getElementById('successScreen').classList.add('show');
       }
     } catch {
       document.getElementById('sucOrderNo').textContent = orderNo;
-      document.getElementById('sucDetail').innerHTML = '<div style="color:#06C755;font-weight:700;font-size:16px;text-align:center;padding:20px">💚 LINE Pay 付款成功！宅配訂單已建立。</div>';
+      document.getElementById('sucDetail').innerHTML = reviewHtml;
       document.getElementById('successScreen').classList.add('show');
     }
+    return;
+  }
+  if (_lpP.get('linepay') === 'pending') {
+    // R54.4／MBV2-HF1-C5.2：付款結果確認中——不顯示成功或失敗、不引導再次付款；購物車保留、不觸發 Purchase
+    document.getElementById('loading').style.display = 'none';
+    document.getElementById('sucOrderNo').textContent = _lpP.get('order') || '';
+    document.getElementById('sucDetail').innerHTML = '<div id="lpPendingNotice" style="color:#b45309;font-weight:700;font-size:16px;text-align:center;padding:20px;line-height:1.6">⏳ 付款結果確認中<br><span style="font-weight:400;font-size:14px;color:#555">請勿重複付款。店家確認後訂單狀態會更新，可稍後查詢訂單。</span></div>'
+      + (_lpP.get('order_ref') ? `<div data-ship-pay-slot="1" data-order-ref="${esc(_lpP.get('order_ref'))}">${c62ShipPayActionsHTML({ order_ref: _lpP.get('order_ref'), order_number: _lpP.get('order') || '', payment_display: { state: 'under_review', under_review: true } })}</div>` : ''); // C6.2：只能重新查詢
+    document.getElementById('successScreen').classList.add('show');
     return;
   }
   if (_lpP.get('linepay') === 'cancel') {
     setTimeout(() => toast('LINE Pay 付款已取消，請重新選擇付款方式'), 600);
   }
   if (_lpP.get('linepay') === 'fail' || _lpP.get('linepay') === 'error') {
-    setTimeout(() => toast('LINE Pay 付款失敗，請重新嘗試或選擇其他付款方式'), 600);
+    const _m = _lpP.get('msg') || '';
+    const _t = _m === 'paid_cancelled' ? '此訂單已取消，款項已收到，店家將處理退款；請勿重複付款，有疑問請聯絡店家'
+      : _m === 'order_cancelled' ? '此訂單已取消，本次付款未完成扣款'
+      : ['order_ambiguous', 'payment_mismatch', 'already_paid', 'amount_changed'].includes(_m) ? '付款結果需要店家核對，請勿重複付款，並聯絡店家確認訂單狀態'
+      : 'LINE Pay 付款失敗，請重新嘗試或選擇其他付款方式';
+    setTimeout(() => toast(_t), 600);
   }
   try {
     const res = await apiGet('/api/line-shipping/shop');
@@ -536,7 +990,11 @@ async function init() {
     try{ AnalyticsPlatforms.init(SHOP_DATA.settings || {}); }catch(e){}
     // fix18-10-hotfix23-E：LINE 會員入口 —— disabled 模式或未設定 liff_id 時安全略過，
     // 完全不影響既有宅配點餐流程。
-    try{ _initLineMemberGateFromShopData(SHOP_DATA.settings || {}); }catch(e){}
+    // H1.4.10 Phase 4B（Reality Audit 修正，與 line-order.html 對應）：不在這裡
+    // 立即 .then() 觸發 Recovery bootstrap——下面還有既有正常 restoreCart()
+    // 尚未執行，必須先讓它完成，Recovery（如果有）才是最後、權威的購物車狀態。
+    let _memberGateInitPromise=Promise.resolve();
+    try{ _memberGateInitPromise=_initLineMemberGateFromShopData(SHOP_DATA.settings || {}); }catch(e){}
     if (!SHOP_DATA.settings.shipping_enabled) {
       document.getElementById('loading').style.display = 'none';
       document.getElementById('closedScreen').style.display = 'flex';
@@ -548,6 +1006,10 @@ async function init() {
     if (couponAreaEl) couponAreaEl.style.display = couponFeatureEnabled ? '' : 'none';
     renderShop();
     await restoreCart();
+    // H1.4.10 Phase 4B：既有正常 restoreCart() 已完成，現在才等 LINE 會員
+    // Gate 初始化完成，接著才觸發 Recovery bootstrap。
+    try{ await _memberGateInitPromise; }catch(e){}
+    try{ handleRecoveryResumeFromUrl(); }catch(e){}
     document.getElementById('loading').style.display = 'none';
     document.getElementById('content').style.display = 'block';
     // fix18-10-hotfix23-A：page_view — 頁面初始化成功後記錄一次，同一 session 不重複
@@ -619,9 +1081,76 @@ function renderShop() {
   dateInput.value = d.earliest_date;
 }
 
+// ── fix18-10-hotfix30-B5-R5：Accurate Cart Snapshot（冷藏宅配版，與 line-order.html
+// 邏輯一致，只是商品單價欄位是 c.product.price、運費用既有 calcFee() 算好的固定運費，
+// 不是外帶/外送那種依距離計算的外送費）。寫入失敗絕不影響購物車操作或下單流程。
+function _buildCartTrackingItems(){
+  return Object.entries(cart).map(([pid,c])=>{
+    const p=(c&&c.product)||{};
+    const unit=Number(p.price||0);
+    const qty=Number((c&&c.qty)||0);
+    return {
+      product_id: Number(pid),
+      name: p.name || ('商品#'+pid),
+      qty,
+      unit_price: unit,
+      subtotal: Math.round(unit*qty*100)/100,
+      variant: null,
+    };
+  });
+}
+function _buildCartTrackingMetadata(statusOverride, correctionReason){
+  const items=_buildCartTrackingItems();
+  const fee=calcFee();
+  const meta={
+    items,
+    subtotal: Math.round((fee.sub||0)*100)/100,
+    discount: Math.round((fee.discount||0)*100)/100,
+    delivery_fee: Math.round((fee.fee||0)*100)/100,
+    total: Math.round((fee.total||0)*100)/100,
+    order_mode: 'shipping',
+    item_count: items.reduce((s,i)=>s+i.qty,0),
+  };
+  if(statusOverride) meta.status=statusOverride;
+  if(correctionReason) meta.correction_reason=String(correctionReason).slice(0,80);
+  return meta;
+}
+let _lastCartTrackSignature=null;
+let _cartTrackDebounceTimer=null;
+function _cartTrackSignature(meta){
+  try{
+    return JSON.stringify({
+      items:(meta.items||[]).map(i=>[i.product_id,i.qty,i.unit_price]),
+      discount:meta.discount, delivery_fee:meta.delivery_fee,
+      order_mode:meta.order_mode, status:meta.status||null,
+      correction_reason:meta.correction_reason||null,
+    });
+  }catch(e){ return 'sig_'+Date.now()+'_'+Math.random(); }
+}
+function _trackCartUpdated(eventName, statusOverride, correctionReason){
+  try{
+    const meta=_buildCartTrackingMetadata(statusOverride, correctionReason);
+    const sig=_cartTrackSignature(meta);
+    if(eventName==='cart_updated' && !statusOverride && !correctionReason && sig===_lastCartTrackSignature) return;
+    if(!meta.items.length && eventName==='cart_updated' && !statusOverride) return;
+    _lastCartTrackSignature=sig;
+    _trackEvent(eventName, { metadata: meta });
+  }catch(e){ /* Analytics 追蹤失敗絕不影響購物車/結帳流程（fail-open） */ }
+}
+// fix18-10-hotfix30-B5-R5（Stage 5 稽核修正）：與 line-order.html 一致，一般性
+// cart_updated 用 600ms trailing debounce 送出，明確事件（cleared／cart_restored／校正）
+// 立即送出並取消任何等待中的一般性 debounce。
+function _scheduleCartUpdatedTrack(){
+  clearTimeout(_cartTrackDebounceTimer);
+  _cartTrackDebounceTimer=setTimeout(()=>{ _trackCartUpdated('cart_updated'); }, 600);
+}
+function _trackCartUpdatedImmediate(eventName, statusOverride, correctionReason){
+  clearTimeout(_cartTrackDebounceTimer);
+  _trackCartUpdated(eventName, statusOverride, correctionReason);
+}
 // hotfix22-F：購物車 + 表單 localStorage 完整暫存，永久保留（不設有效期），下單成功/付款成功/
 // 使用者清空/商品下架/商家清除才會異動。與外帶/外送使用統一基礎格式，但獨立 key，互不共用。
-function persistCart() {
+function persistCart(cartTrackStatus) {
   try {
     const cartQtyMap = {};
     Object.entries(cart).forEach(([pid, c]) => { cartQtyMap[pid] = c.qty; });
@@ -654,6 +1183,13 @@ function persistCart() {
       address_note: document.getElementById('rAddressNote')?.value || '',
     };
     localStorage.setItem(SHIP_CART_KEY, JSON.stringify(data));
+    // fix18-10-hotfix30-B5-R5：purchased/cleared 的購物車不得再被沿用——見
+    // line-order.html persistCart() 同一段註解，原則一致。
+    if (cartTrackStatus) {
+      _trackCartUpdatedImmediate('cart_updated', cartTrackStatus);
+    } else if (_getCartId(false)) {
+      _scheduleCartUpdatedTrack();
+    }
   } catch (e) { /* localStorage 不可用時安靜略過，不影響下單流程 */ }
 }
 function _debounce(fn, ms) { let t = null; return function (...args) { clearTimeout(t); t = setTimeout(() => fn.apply(this, args), ms); }; }
@@ -667,7 +1203,7 @@ function clearCartStorage() {
 
 // hotfix22-F：使用者主動按「清空購物車」——與外帶/外送 line-order.html 行為統一
 function clearCartByUser() {
-  if (!cartCount() && !appliedCoupon) { closeSheet(); return; }
+  if (!cartCount() && !appliedCoupon) { _enterCartStage(); closeSheet(); return; }
   if (!confirm('確定要清空購物車嗎？')) return;
   // fix18-10-hotfix23-A：使用者主動清空購物車 → 記一筆 remove_from_cart（metadata.reason=clear_cart）
   try{
@@ -681,10 +1217,14 @@ function clearCartByUser() {
   }catch(e){}
   cart = {};
   appliedCoupon = null;
+  // fix18-10-hotfix30-B5-R5：與 line-order.html 一致，清空前先記一筆
+  // items=[]、status=cleared 的快照，必須在 clearCartStorage()（會重置 cart_id）之前呼叫。
+  persistCart('cleared');
   clearCartStorage();
   updateCartBar();
   renderProductGrid('prodGrid', SHOP_DATA?.products || []);
   if (SHOP_DATA?.upsell_products?.length) renderProductGrid('upsellGrid', SHOP_DATA.upsell_products);
+  _enterCartStage();
   closeSheet();
   toast('🗑️ 已清空購物車');
 }
@@ -707,6 +1247,7 @@ async function restoreCart() {
   // 圖片全部採最新資料，localStorage 只提供 id → 數量。商品不存在/已下架/已刪除/已停用時，
   // findProduct() 就會找不到，直接跳過該項，其餘商品全部保留（不清空整台購物車）。
   cart = {};
+  let _restoreCorrectionReason = null; // fix18-10-hotfix30-B5-R5（Debounce R5-5）
   const savedCartMap = data.cart || {};
   Object.entries(savedCartMap).forEach(([pid, qty]) => {
     const p = findProduct(Number(pid));
@@ -714,7 +1255,10 @@ async function restoreCart() {
     if (p && q > 0) cart[pid] = { product: p, qty: q };
   });
   const _droppedCount = Object.keys(savedCartMap).length - Object.keys(cart).length;
-  if (_droppedCount > 0) toast(`⚠️ 有 ${_droppedCount} 件商品已下架，已自動從購物車移除`);
+  if (_droppedCount > 0) {
+    toast(`⚠️ 有 ${_droppedCount} 件商品已下架，已自動從購物車移除`);
+    _restoreCorrectionReason = '商品已下架，系統自動移除';
+  }
 
   // 還原收件資料/備註（相容新舊欄位命名）
   const cu = data.customer || {};
@@ -781,6 +1325,7 @@ async function restoreCart() {
         if (appliedRow) appliedRow.style.display = 'flex';
       } else {
         toast('原優惠券目前已失效，購物車商品已保留');
+        _restoreCorrectionReason = _restoreCorrectionReason || '優惠券已失效，系統自動移除';
       }
     } catch (e) {
       // 網路錯誤：安全起見不恢復優惠券顯示，避免顯示未經驗證的折扣，使用者可自行重新套用
@@ -791,6 +1336,14 @@ async function restoreCart() {
   renderProductGrid('prodGrid', SHOP_DATA.products);
   if (SHOP_DATA.upsell_products && SHOP_DATA.upsell_products.length) renderProductGrid('upsellGrid', SHOP_DATA.upsell_products);
   updateCartBar();
+  // fix18-10-hotfix30-B5-R5：與 line-order.html 一致，購物車內容有效時記一次
+  // cart_restored（不會增加 add_to_cart 人數——本函式全程直接操作 cart 物件）。
+  if (Object.keys(cart).length) {
+    _trackCartUpdatedImmediate('cart_restored');
+    // Debounce R5-5：系統自動校正（商品下架／優惠券失效）時，額外補一筆帶
+    // correction_reason 的 cart_updated，跟純粹的「系統恢復」明確分開。
+    if (_restoreCorrectionReason) { _trackCartUpdatedImmediate('cart_updated', undefined, _restoreCorrectionReason); }
+  }
   // 若優惠券還原失敗而被清除、或商品下架被移除，重新寫回一份乾淨的狀態，避免下次整頁重整
   // 又嘗試恢復同一批失效資料
   persistCart();
@@ -806,7 +1359,7 @@ function renderProductGrid(elId, products) {
     const qty = cart[p.id] ? cart[p.id].qty : 0;
     const soldOut = p.quota_remaining !== null && p.quota_remaining <= 0;
     return `
-      <div class="prod-card" data-pid="${p.id}">
+      <div class="prod-card" data-pid="${p.id}" tabindex="0" role="button" aria-label="查看${esc(p.name)}詳情">
         ${p.image ? `<img class="prod-img" src="${esc(p.image)}">` : `<div class="prod-ph">📦</div>`}
         <div class="prod-body">
           ${p.spec ? `<div class="prod-spec">${esc(p.spec)}</div>` : ''}
@@ -828,6 +1381,57 @@ function renderProductGrid(elId, products) {
       </div>`;
   }).join('');
   _setupViewProductObserver(elId);
+  _bindProdCardDetailOpen(elId);
+}
+// fix18-10-hotfix30-B5-R5.4-G1.6-GA4-H1.4.6：商品卡整卡（含圖片/名稱）可開啟商品
+// 詳情，但快速加入 [+]／[-][qty][+]（class="qty-btn"）維持原有行為，不得同時觸發
+// Modal（需求文件三）。用容器層級 delegation（與既有 bindQtyDelegation 同一慣例），
+// 避免商品卡重繪後個別綁定失效。同時支援 Enter/Space 鍵盤開啟。
+function _bindProdCardDetailOpen(containerId) {
+  const el = document.getElementById(containerId);
+  if (!el || el._detailBound) return;
+  el._detailBound = true;
+  el.addEventListener('click', (e) => {
+    if (e.target.closest('.qty-btn')) return;
+    const card = e.target.closest('.prod-card');
+    if (!card || !el.contains(card)) return;
+    openProductDetail(Number(card.dataset.pid));
+  });
+  el.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ' && e.key !== 'Spacebar') return;
+    if (e.target.closest('.qty-btn')) return;
+    const card = e.target.closest('.prod-card');
+    if (!card || !el.contains(card)) return;
+    e.preventDefault();
+    openProductDetail(Number(card.dataset.pid));
+  });
+}
+
+function openProductDetail(pid) {
+  if (typeof SHOP_DATA === 'undefined' || !SHOP_DATA) return; // 頁面資料尚未載入完成時安全跳出，不報錯
+  const p = findProduct(pid);
+  if (!p) return; // 頁面資料尚未載入完成時安全跳出，不報錯（需求文件四）
+  const soldOut = p.quota_remaining !== null && p.quota_remaining !== undefined && p.quota_remaining <= 0;
+  const maxQty = (!soldOut && p.quota_remaining !== null && p.quota_remaining !== undefined)
+    ? Math.max(1, Number(p.quota_remaining)) : null;
+  ProductDetailModal.open({
+    id: p.id, name: p.name, price: Number(p.price) || 0,
+    image: p.image || '', description: p.description || '',
+    startQty: 1, maxQty, blocked: soldOut, blockedLabel: soldOut ? '已售完' : '',
+  }, {
+    onOpen: function () { _trackViewItemShipping(p); },
+    onAddToCart: function (prod, qty) {
+      if (soldOut) return false;
+      changeQty(pid, qty); // 沿用既有正式購物車 helper，不另建第二套邏輯
+      return true;
+    },
+  });
+}
+// GA4 view_item —— 只有商品詳情成功開啟時才送出，與 view_product（清單曝光）分離。
+function _trackViewItemShipping(p) {
+  const item = { item_id: String(p.id), item_name: p.name, price: Number(p.price) || 0, quantity: 1 };
+  if (p.category_name) item.item_category = p.category_name;
+  _trackEvent('view_item', { product_id: Number(p.id), quantity: 1, items: [item], value: Number(p.price) || 0 });
 }
 // fix18-10-hotfix23-A：view_product — 商品卡真正進入視窗時記錄一次（同一 session +
 // product_id 去重）
@@ -1001,8 +1605,46 @@ function refreshCartSheetTotals() {
 
   const submitBtn = document.getElementById('submitBtn');
   if (submitBtn) submitBtn.disabled = belowMin;
+  const goCheckoutBtn = document.getElementById('goCheckoutBtn');
+  if (goCheckoutBtn) goCheckoutBtn.disabled = belowMin;
+  // H1.4.7：購物車摘要「前往結帳」與結帳表單「確認下單」兩個 CTA 金額必須同步，
+  // refreshCartSheetTotals() 是既有系統唯一的金額重算入口，這裡統一觸發即可。
+  updateCheckoutActionAmounts();
+  // H1.4.9：結帳頁「本次訂單摘要」同樣掛在這個單一金額重算入口上，商品增減／
+  // 刪除／優惠券／到貨方式／購物車 restore 都會經過這裡，摘要因此自動與
+  // #orderTotal／兩個 CTA 保持同步，不需另外監聽。
+  renderCheckoutOrderSummary({ sub, fee, meetsFree, discount, total });
 
   renderCartShipInfo();
+}
+
+// H1.4.9：結帳頁「本次訂單摘要」。所有金額都是呼叫方（refreshCartSheetTotals()）
+// 已經用 authoritative 來源（cartList()/calcFee()）算好傳進來的，這裡只負責畫面
+// 呈現，不重新計價、不建立第二套公式。
+function renderCheckoutOrderSummary(state) {
+  const itemsEl = document.getElementById('checkoutOrderSummaryItems');
+  const totalsEl = document.getElementById('checkoutOrderSummaryTotals');
+  if (!itemsEl || !totalsEl) return;
+  const list = cartList();
+  if (!list.length) {
+    itemsEl.innerHTML = '<p style="padding:4px 0;color:#888;font-size:13px">購物車是空的</p>';
+    totalsEl.innerHTML = '';
+    return;
+  }
+  itemsEl.innerHTML = list.map(c => {
+    const name = esc(c.product.name);
+    const spec = c.product.spec ? `<div class="checkout-order-summary__item-spec">${esc(c.product.spec)}</div>` : '';
+    return `<div class="checkout-order-summary__item"><div class="checkout-order-summary__item-main"><div class="checkout-order-summary__item-name">${name} × ${c.qty}</div>${spec}</div><div class="checkout-order-summary__item-price">$${c.product.price * c.qty}</div></div>`;
+  }).join('');
+  const rows = [];
+  rows.push(`<div class="checkout-order-summary__row"><span>商品件數</span><span>${cartCount()}</span></div>`);
+  rows.push(`<div class="checkout-order-summary__row"><span>商品小計</span><span>$${state.sub}</span></div>`);
+  if (state.discount > 0) {
+    rows.push(`<div class="checkout-order-summary__row"><span>優惠折扣</span><span>-$${state.discount}</span></div>`);
+  }
+  rows.push(`<div class="checkout-order-summary__row"><span>宅配運費${state.meetsFree ? '（已達免運）' : ''}</span><span>$${state.fee}</span></div>`);
+  rows.push(`<div class="checkout-order-summary__row checkout-order-summary__row--grand"><span>應付金額</span><span>$${state.total}</span></div>`);
+  totalsEl.innerHTML = rows.join('');
 }
 
 // hotfix22-C：優惠券套用／清除（直接共用 /api/coupons/validate，與 line-order.html 相同流程與規則）
@@ -1063,22 +1705,164 @@ function renderCartShipInfo() {
   </div>`;
 }
 
-function openCartSheet() {
-  // fix18-10-hotfix23-A：begin_checkout — 第一次打開購物車時記錄，同一 cart_id 去重一次
-  try{
-    const cid=_getCartId(true);
-    const bcKey='line_bc_sent_'+STORE_ID;
-    let sentFor=null;
-    try{ sentFor=sessionStorage.getItem(bcKey); }catch(e){}
-    if(cid && sentFor!==cid){
-      _trackEvent('begin_checkout');
-      try{ sessionStorage.setItem(bcKey,cid); }catch(e){}
-    }
-  }catch(e){}
+// fix18-10-hotfix30-B5-R5.4-G1.6-GA4-H1.4.7：view_cart／checkout_click 共用 payload
+// 建構（不含收件人姓名/電話/地址等個資，只含金額與商品結構）。
+function _buildCartAnalyticsPayload() {
+  try {
+    const { sub, fee, discount, total } = calcFee();
+    const items = cartList().map(c => ({ product_id: c.product.id, qty: c.qty }));
+    return {
+      cart_id: _getCartId(false) || null,
+      order_mode: 'shipping',
+      currency: 'TWD',
+      value: total,
+      item_count: cartCount(),
+      items,
+      subtotal: sub,
+      discount,
+      delivery_fee: fee,
+      total,
+    };
+  } catch (e) { return { cart_id: _getCartId(false) || null }; }
+}
+
+// H1.4.7：真正兩階段結帳——openCartSheet() 只負責打開「購物車摘要」（第一階段），
+// 不再在此觸發任何結帳語意事件。opts.step==='checkout' 只用於 LINE 會員 Gate
+// 導回後恢復使用者原本所在的第二階段，不代表使用者這次按下「前往結帳」，
+// 因此 silent 情境下不會補送 checkout_click。
+function openCartSheet(opts) {
+  opts = opts || {};
+  // fix18-10-hotfix30-B5-R5.4-G1.6-GA4-H1.4.7：購物車空白時不得進入摘要或結帳
+  // （不只靠呼叫端 case 'open_cart'/cartBar hidden 的間接防護，這裡直接擋一次）。
+  if (!cartCount()) return;
+  // opts.step==='checkout' 用於 LINE Gate 導回後恢復第二階段，本身不代表使用者
+  // 這次點查看購物車，一律視為 silent（無論呼叫端是否明確傳 silent），不補送
+  // view_cart 或 checkout_click。
+  const silent = opts.silent === true || opts.step === 'checkout';
+  // fix18-10-hotfix30-B5-R5.4-G1.6-GA4-H1.4.7：view_cart —— 每次使用者「真正點擊
+  // 並成功打開」第一階段購物車摘要都要記一筆（不是同一個 cart_id 永久只記一次；
+  // 關閉後再次點查看購物車，view_cart 要再增加一筆）。openCartSheet() 只在真實
+  // 的開啟動作被呼叫，render／金額更新／返回購物車／頁面恢復都不會呼叫這個
+  // 函式，故不需要、也不應該用 sessionStorage 之類的機制做永久去重。
+  if (!silent) {
+    try { _trackEvent('view_cart', _buildCartAnalyticsPayload()); } catch (e) {}
+  }
   renderCartItems();
   refreshCartSheetTotals();
   document.getElementById('overlay').classList.add('show');
   document.getElementById('cartSheet').classList.add('show');
+  if (opts.step === 'checkout') { _enterCheckoutStage(); }
+  else { _enterCartStage(); }
+}
+
+// ══ H1.4.7 兩階段結帳：stage 狀態切換（與 line-order.html 對應邏輯一致）══
+let cartUIStage = 'cart';
+
+function _enterCartStage() {
+  cartUIStage = 'cart';
+  const cs = document.getElementById('cartStage'); if (cs) cs.hidden = false;
+  const chs = document.getElementById('checkoutStage'); if (chs) chs.hidden = true;
+}
+
+// H1.4.9：純 UI 狀態切換，不含任何 analytics 發送。是否送出 checkout_click 完全
+// 由呼叫端（目前只有 openCheckoutStep() 的真實按鈕 handler）自行決定。
+function _enterCheckoutStage() {
+  cartUIStage = 'checkout';
+  const cs = document.getElementById('cartStage'); if (cs) cs.hidden = true;
+  const chs = document.getElementById('checkoutStage'); if (chs) chs.hidden = false;
+  // H1.4.9：refreshCartSheetTotals() 是唯一金額重算入口（含
+  // updateCheckoutActionAmounts()／renderCheckoutOrderSummary()），進入結帳頁時
+  // 直接呼叫，確保訂單摘要在畫面顯示前就已經是最新狀態。
+  refreshCartSheetTotals();
+  // H1.4.10 Phase 4B：純 UI 狀態同步（不送任何 analytics event）。
+  updateCartRecoveryConsentUI();
+}
+
+// H1.4.9 explicit-button-only hardening：checkout_click 只能由「真正的
+// #goCheckoutBtn click」觸發，不能只因為 openCheckoutStep() 被呼叫就送出——
+// 直接呼叫 openCheckoutStep()（無 event 或 event 來源不是 #goCheckoutBtn）
+// 一律 return，不切換 stage、不送事件。不使用 event.isTrusted（會擋掉鍵盤觸發
+// 的 click 與 jsdom 測試），改用 event.type/currentTarget 判斷因果。
+// H1.4.10 REQUIRED LINE FRIEND GATE：pending checkout intent，只存在記憶體，
+// 規則與 line-order.html 完全一致（見該檔案對應註解）。
+let _pendingRequiredFriendCheckout = false;
+
+function openCheckoutStep(event) {
+  if (!event || event.type !== 'click') return;
+  const goBtn = document.getElementById('goCheckoutBtn');
+  if (!goBtn || event.currentTarget !== goBtn) return;
+  if (!cartCount()) return;
+  if (goBtn.disabled) { toast('尚未達最低訂購金額，請調整購物車內容'); return; }
+  // H1.4.10 REQUIRED LINE FRIEND GATE：friend_checkout_required 必須插在
+  // 真正切 checkout stage 之前（見 line-order.html 對應註解，兩頁邏輯完全
+  // 一致）。這支頁面真正的 authoritative checkout submit boundary就是這個
+  // #goCheckoutBtn click handler（與 line-order.html 相同的 H1.4.9
+  // explicit-button-only 契約），不是後面的送出訂單按鈕——那一個屬於填寫
+  // 收件資訊之後的另一個階段，不是「進入 checkout」本身的邊界。
+  if (_lineMemberGateConfig && _lineMemberGateConfig.gate_enabled && _lineMemberGateConfig.gate_mode === 'friend_checkout_required') {
+    if (_pendingRequiredFriendCheckout) return;
+    _pendingRequiredFriendCheckout = true;
+    LineMemberGate.requireFriendBeforeCheckoutNoLogin(STORE_ID, _lineMemberGateConfig, _gateIds(), _trackEvent).then(function (res) {
+      if (!_pendingRequiredFriendCheckout) return;
+      _pendingRequiredFriendCheckout = false;
+      if (res && res.ok) { _proceedToCheckout(); }
+    });
+    return;
+  }
+  _proceedToCheckout();
+}
+
+// H1.4.10 REQUIRED LINE FRIEND GATE：真正的 checkout stage 切換／
+// checkout_click 送出／friend_checkout 柔性引導，抽成獨立函式（見
+// line-order.html 對應註解，兩頁共用同一套結構）。
+function _proceedToCheckout() {
+  _enterCheckoutStage();
+  // 相同 cart_id 只計一次的既有去重契約，沿用 H1.4.7 的 sessionStorage 機制，
+  // 只是現在只會從這個真正的按鈕 handler 觸發。
+  try {
+    const cid = _getCartId(true);
+    const ccKey = 'line_cc_sent_' + STORE_ID;
+    let sentFor = null;
+    try { sentFor = sessionStorage.getItem(ccKey); } catch (e) {}
+    if (cid && sentFor !== cid) {
+      _trackEvent('checkout_click', Object.assign({}, _buildCartAnalyticsPayload(), {
+        checkout_trigger: 'go_checkout_button',
+        checkout_stage: 'checkout',
+      }));
+      try { sessionStorage.setItem(ccKey, cid); } catch (e) {}
+    }
+  } catch (e) {}
+  // H1.4.10 Phase 2：friend_checkout 引導（見 line-order.html 對應註解，兩頁
+  // 完全共用同一套 LineMemberGate.maybeShowFriendCheckoutGuide 實作）。
+  if (_lineMemberGateConfig && _lineMemberGateConfig.gate_enabled && _lineMemberGateConfig.gate_mode === 'friend_checkout') {
+    try { LineMemberGate.maybeShowFriendCheckoutGuide(STORE_ID, _lineMemberGateConfig, _gateIds(), _trackEvent); } catch (e) {}
+    // hotfix30-FRIEND-SECRET-UX（見 line-order.html 對應註解）：同步 click
+    // handler 不能 await，改 fire-and-forget，稍後靠 reconcileFriendGuide()
+    // 修正，不阻擋本次 checkout。
+    try {
+      const _p = LineMemberGate.refreshAuthoritativeFriendState(STORE_ID);
+      if (_p && typeof _p.catch === 'function') _p.catch(() => {});
+    } catch (e) {}
+  }
+}
+
+// 返回購物車：只切畫面，不清除任何資料、不重算金額、不重新觸發 view_cart。
+function backToCartStep() {
+  _enterCartStage();
+}
+
+// 兩個 CTA（前往結帳／確認下單）的金額必須永遠與 #orderTotal 同步——由
+// refreshCartSheetTotals()（既有系統中，購物車增減／優惠券／運費都會呼叫的
+// 單一入口）統一觸發。
+function updateCheckoutActionAmounts() {
+  const orderTotalEl = document.getElementById('orderTotal');
+  const amt = orderTotalEl ? orderTotalEl.textContent.replace('$', '') : '0';
+  const goBtn = document.getElementById('goCheckoutBtn');
+  if (goBtn) goBtn.textContent = `前往結帳｜NT$${amt}`;
+  const submitBtn = document.getElementById('submitBtn');
+  if (submitBtn && !submitBtn.disabled && submitBtn.textContent !== '送出中…') {
+    submitBtn.textContent = `確認下單｜NT$${amt}`;
+  }
 }
 function openQuerySheet() {
   document.getElementById('overlay').classList.add('show');
@@ -1199,11 +1983,39 @@ function setArrivalType(type) {
   persistCart();
 }
 
-async function submitOrder() {
-  if (!cartList().length) { toast('購物車是空的'); return; }
-  if (calcFee().belowMin) { toast(`未達最低訂購金額 NT$${SHOP_DATA.settings.shipping_min_order_amount}`); return; }
+async function submitOrder(event) {
+  // H1.4.10 Phase 3：與 line-order.html 完全一致的 explicit-button-only
+  // 因果契約（見該檔案對應註解）。submitOrder() 目前只有 #submitBtn 的
+  // onclick 一個呼叫點。
+  const _submitBtnEl=document.getElementById('submitBtn');
+  const _isRealSubmitAttempt=!!(event && event.type==='click' && _submitBtnEl && event.currentTarget===_submitBtnEl);
+  let _validationFailedSent=false;
+  function trackCheckoutValidationFailed(reasonCode, extra){
+    if(!_isRealSubmitAttempt || _validationFailedSent) return;
+    _validationFailedSent=true;
+    try{
+      _trackEvent('checkout_validation_failed',{metadata:Object.assign({
+        reason_code:reasonCode,
+        order_mode:'shipping',
+        checkout_stage:cartUIStage||'checkout',
+        has_cart:!!cartList().length,
+        item_count:cartList().length,
+      }, extra||{})});
+    }catch(e){ /* 追蹤失敗絕不可阻擋送單流程 */ }
+  }
+  if(_isRealSubmitAttempt){
+    try{
+      _trackEvent('checkout_submit_click',{metadata:{
+        checkout_stage:'checkout', submit_trigger:'confirm_order_button',
+        order_mode:'shipping', item_count:cartList().length,
+        cart_value:cartSubtotal(),
+      }});
+    }catch(e){ /* 追蹤失敗絕不可阻擋送單流程 */ }
+  }
+  if (!cartList().length) { trackCheckoutValidationFailed('empty_cart'); toast('購物車是空的'); return; }
+  if (calcFee().belowMin) { trackCheckoutValidationFailed('minimum_order_not_met'); toast(`未達最低訂購金額 NT$${SHOP_DATA.settings.shipping_min_order_amount}`); return; }
   const name = document.getElementById('rName').value.trim();
-  const phone = document.getElementById('rPhone').value.trim();
+  let phone = document.getElementById('rPhone').value.trim();
   const postal = document.getElementById('rPostal').value.trim();
   const city = document.getElementById('rCity').value.trim();
   const district = document.getElementById('rDistrict').value.trim();
@@ -1212,20 +2024,34 @@ async function submitOrder() {
   const note = document.getElementById('rNote').value.trim();
   const arrivalDate = document.getElementById('rArrivalDate').value;
 
-  if (!name || !phone) { toast('請填寫收件人姓名與電話'); return; }
-  if (!city || !district || !address) { toast('請填寫完整收件地址'); return; }
-  if (!selectedPayment) { toast('請選擇付款方式'); return; }
+  if (!name || !phone) { trackCheckoutValidationFailed(!name ? 'missing_name' : 'missing_phone'); toast('請填寫收件人姓名與收件人手機'); return; }
+  // H1.4.10 PHONE-VALIDATION：authoritative frontend validation，單一 PhoneUtils 來源。
+  // invalid 時 focus 欄位、不送 create-order request、不進 payment、不清 cart。
+  {
+    const _phoneCheck=(typeof window.PhoneUtils!=='undefined')?window.PhoneUtils.normalizeTaiwanMobile(phone):{valid:true,local:phone};
+    if(!_phoneCheck.valid){
+      trackCheckoutValidationFailed('invalid_phone');
+      toast(window.PhoneUtils.messageForReason(_phoneCheck.reason));
+      document.getElementById('rPhoneErr')&&(document.getElementById('rPhoneErr').style.display='block');
+      document.getElementById('rPhone')?.focus();
+      return;
+    }
+    // Storage Decision A：DB 繼續保存 local format（0912xxxxxx），送出前正規化成 local。
+    if(_phoneCheck.local) phone=_phoneCheck.local;
+  }
+  if (!city || !district || !address) { trackCheckoutValidationFailed('missing_address'); toast('請填寫完整收件地址'); return; }
+  if (!selectedPayment) { trackCheckoutValidationFailed('missing_payment'); toast('請選擇付款方式'); return; }
 
   const btn = document.getElementById('submitBtn');
   btn.disabled = true; btn.textContent = '送出中…';
   // fix18-10-hotfix23-E：checkout 模式在真正送單前要求登入
   if(_lineMemberGateConfig && _lineMemberGateConfig.gate_enabled && _lineMemberGateConfig.gate_mode==='checkout'){
     const gateResult=await LineMemberGate.requireMemberBeforeCheckout(STORE_ID,_lineMemberGateConfig,_gateIds(),_trackEvent);
-    if(!gateResult.ok){ btn.disabled=false; btn.textContent='送出訂單'; return; }
+    if(!gateResult.ok){ trackCheckoutValidationFailed('line_member_required'); btn.disabled=false; updateCheckoutActionAmounts(); return; }
   }
   // fix18-10-hotfix23-A：payment_started — 非 LINE Pay（無跳轉）選擇付款方式並送出時記錄；
   // LINE Pay 改在跳轉前記錄（見下方 lpRes.payment_url 導轉處）
-  if (selectedPayment !== 'linepay') { _trackEvent('payment_started'); }
+  if (selectedPayment !== 'linepay') { _trackEvent('payment_started',{metadata:{payment_method:selectedPayment}}); }
   try {
     const res = await apiPost('/api/line-shipping', {
       items: cartList().map(c => ({ product_id: c.product.id, name: c.product.name, qty: c.qty })),
@@ -1237,7 +2063,7 @@ async function submitOrder() {
       analytics: _analyticsPayloadForOrder(),
       member_session: _currentMemberSession(),
     });
-    if (!res.success) { toast(res.message || '送出失敗'); btn.disabled = false; btn.textContent = '送出訂單'; return; }
+    if (!res.success) { toast(res.message || '送出失敗'); btn.disabled = false; updateCheckoutActionAmounts(); return; }
     const d = res.data;
 
     // hotfix22-B：宅配 LINE Pay 正式付款流程 — 沿用 line-order.html 已驗證過的模式
@@ -1253,8 +2079,11 @@ async function submitOrder() {
         if (Number(d.shipping_fee) > 0) {
           lpItems.push({ name: '運費', qty: 1, price: Number(d.shipping_fee) });
         }
+        try { if (d.uuid && d.order_action_token) c62SaveActionToken(d.uuid, d.order_action_token); } catch (e) {} // C6.2
+        try { sessionStorage.removeItem('c62_ship_repay_ref_' + STORE_ID); } catch (e) {}
         const lpRes = await apiPost('/api/linepay/request', {
           order_uuid: d.uuid,
+          action_token: d.order_action_token || undefined, // C6.2：本人訂單操作憑證
           order_number: d.order_number,
           total: d.total,
           items: lpItems,
@@ -1263,7 +2092,7 @@ async function submitOrder() {
           cancel_url: `${baseUrl}/line-shipping.html?store_id=${STORE_ID}&linepay=cancel`,
         });
         if (lpRes.success && lpRes.payment_url) {
-          _trackEvent('payment_started');
+          _trackEvent('payment_started',{metadata:{payment_method:'linepay'}});
           // hotfix22-F：導轉 LINE Pay 前不得清空購物車/優惠券——只有付款成功導回（linepay=success，
           // 見 init()）才是唯一的清空時機；取消或失敗導回時購物車必須完整保留。
           persistCart();
@@ -1271,17 +2100,18 @@ async function submitOrder() {
           return;
         } else {
           toast(lpRes.message || 'LINE Pay 建立付款失敗，請改選其他付款方式');
-          btn.disabled = false; btn.textContent = '送出訂單';
+          btn.disabled = false; updateCheckoutActionAmounts();
           return;
         }
       } catch (lpErr) {
         toast('LINE Pay 連線失敗：' + lpErr.message);
-        btn.disabled = false; btn.textContent = '送出訂單';
+        btn.disabled = false; updateCheckoutActionAmounts();
         return;
       }
     }
 
     // 現金 / 轉帳 / 其他付款 → 直接顯示成功頁
+    try { if (d.uuid && d.order_action_token) c62SaveActionToken(d.uuid, d.order_action_token); } catch (e) {} // C6.2
     showSuccess(d);
     // fix18-10-hotfix23-D：非 LINE Pay 訂單這裡就是後端已確認成立的成交（與後端
     // routes/line-shipping.js 的 purchase 事件寫入時機一致），value 用 d.total（後端回傳金額）。
@@ -1290,11 +2120,12 @@ async function submitOrder() {
     appliedCoupon = null;
     clearCartStorage();
     updateCartBar();
+    _enterCartStage();
     closeSheet();
   } catch (e) {
     toast('送出失敗，請稍後再試');
   } finally {
-    btn.disabled = false; btn.textContent = '送出訂單';
+    btn.disabled = false; updateCheckoutActionAmounts();
   }
 }
 
@@ -1302,8 +2133,11 @@ function showSuccess(d) {
   document.getElementById('sucOrderNo').textContent = d.order_number;
   const payLabels = { cash: '現金', linepay: 'LINE Pay', transfer: '轉帳', credit_card: '信用卡', platform: '平台付款' };
   // hotfix22-B：若已知付款狀態（例如 LINE Pay 導回後查到 payment_status_label），明確顯示「付款成功」
+  // C5.4：付款狀態以伺服器 payment_display 為準（顏色依其語意，不以 payment_status 推定）
+  const _pd = d.payment_display;
+  const _pdColor = _pd ? ({ success: '#06C755', danger: '#c62828', warning: '#b45309', info: '#1565c0', muted: '#607d8b' }[_pd.tone] || '#e65100') : (d.payment_status==='paid'?'#06C755':'#e65100');
   const payStatusRow = d.payment_status_label
-    ? `<div class="od-row"><span class="od-label">付款狀態</span><span class="od-val" style="color:${d.payment_status==='paid'?'#06C755':'#e65100'};font-weight:700">${esc(d.payment_status_label)}</span></div>`
+    ? `<div class="od-row"><span class="od-label">付款狀態</span><span class="od-val" data-pay-state="${esc(_pd ? _pd.state : '')}" style="color:${_pdColor};font-weight:700">${esc(_pd ? _pd.label : d.payment_status_label)}</span></div>`
     : '';
   // hotfix22-C：有套用優惠券時顯示折扣列
   const discAmt = Number(d.discount_amount || 0);
@@ -1323,12 +2157,98 @@ function showSuccess(d) {
       ${discountRow}
       <div class="od-row"><span class="od-label">運費</span><span class="od-val">$${d.shipping_fee}</span></div>
       <div class="od-row"><span class="od-label">應付金額</span><span class="od-val od-total">$${d.total}</span></div>
-    </div>`;
+    </div>
+    <div data-ship-pay-slot="1" data-order-ref="${esc(d.order_ref || d.uuid || '')}">${d.payment_display && d.order_ref ? c62ShipPayActionsHTML(d) : ''}</div>`;
   document.getElementById('successScreen').classList.add('show');
 }
 
 function backToShop() {
+  // R54.4／MBV2-HF1-C6.2：LINE Pay 付款返回畫面時，商品頁尚未初始化（init 在顯示結果後即結束）——
+  // 只隱藏結果畫面會留下空白頁。改為移除付款返回參數後重新載入宅配頁（取代目前瀏覽紀錄；重新整理或返回不會再回到結果畫面），
+  // 不重送訂單、不呼叫 Confirm、不改變付款結果。一般（現金等）下單完成時商品頁已初始化，維持只關閉結果畫面。
+  if (_c62ShipReturnMode) {
+    _c62ShipReturnGen++;
+    try {
+      const u = new URL(location.href);
+      ['linepay', 'order', 'order_ref', 'order_tok', 'msg', 'code', 'transactionId', 'orderId'].forEach((k) => u.searchParams.delete(k));
+      if (!u.searchParams.get('store_id') && STORE_ID) u.searchParams.set('store_id', STORE_ID);
+      u.hash = '';
+      document.getElementById('successScreen').classList.remove('show');
+      location.replace(u.toString());
+      return;
+    } catch (e) { /* 失敗時退回既有行為 */ }
+  }
   document.getElementById('successScreen').classList.remove('show');
+}
+function _c62IsShipRepayOf(ref){ try{ return !!ref && sessionStorage.getItem('c62_ship_repay_ref_'+STORE_ID)===String(ref); }catch(e){ return false; } }
+// R54.4／MBV2-HF1-C6.2：宅配付款恢復入口（依伺服器 payment_display；需要本人憑證：下單裝置或相同 LINE 會員）
+// R54.4／MBV2-HF1-C6.2 PAYMENT_AUTH_CONVERSION_ASYNC_SCOPE_FIX：宅配付款操作的有效範圍（與 line-order.html 相同規則）
+//   範圍＝訂單識別＋畫面世代（開關查詢、我的訂單、訂單詳情、結果畫面都會遞增）＋會員版本＋店別＋操作序號；
+//   回應到達、解析後、導向前都再比對，不符即丟棄。同一訂單在途期間不重複送出；忙碌狀態只由自己的操作解除。
+let _c62ShipViewGen = 0, _c62ShipOpSeq = 0; const _c62ShipInflight = {}; const _c62ShipLive = new Set(); const _c62ShipAuthDenied = {};
+function _c62ShipInvalidate(){ _c62ShipViewGen++; }
+function _c62ShipScope(ref){ return { id: ++_c62ShipOpSeq, ref: String(ref || ''), view: _c62ShipViewGen, mem: _c62MemEpochNow(), store: String(STORE_ID), stale: false }; }
+function _c62ShipScopeValid(sc){ return !!sc && !sc.stale && sc.view === _c62ShipViewGen && sc.mem === _c62MemEpochNow() && sc.store === String(STORE_ID); }
+function _c62ShipNoteState(ref, pd){
+  if (!pd || !ref) return;
+  if (pd.blocks_repay || pd.under_review || pd.state === 'paid' || pd.state === 'under_review' || pd.state === 'not_charged_cancelled' || pd.state === 'paid_refund_pending')
+    _c62ShipLive.forEach((sc) => { if (sc.ref === String(ref)) sc.stale = true; });
+}
+function c62ShipPayActionsHTML(d){
+  const pd = d && d.payment_display; const ref = d && d.order_ref;
+  if (!pd || !ref) return '';
+  _c62ShipNoteState(ref, pd);
+  const a = (v) => esc(String(v == null ? '' : v));
+  if (pd.under_review || pd.state === 'under_review') {
+    return `<div class="c62-pay-actions" data-c62-act="review" style="margin:10px 0;font-size:13px;line-height:1.6"><button type="button" class="sub-btn" style="background:#fff;color:#b45309;border:2px solid #b45309" data-ref="${a(ref)}" data-no="${a(d.order_number)}" onclick="c62ShipRequery(this)">🔄 重新查詢付款狀態</button><p style="color:#7c4a03;margin-top:6px">付款結果確認中：請勿再次付款或改用其他付款方式。若持續無法確認，請聯絡店家。</p></div>`;
+  }
+  if (pd.can_repay) {
+    const label = pd.state === 'failed' ? '重新付款（原訂單）' : '繼續付款';
+    if (_c62ShipAuthDenied[String(ref)] === _c62MemEpochNow() || !(c62GetActionToken(ref) || _currentMemberSession())) return `<div class="c62-pay-actions" data-c62-act="need_auth" style="margin:10px 0;font-size:13px;color:#555;line-height:1.6">此訂單尚未完成付款。為保護你的訂單，請在下單時使用的裝置操作，或以下單時的 LINE 會員登入；也可以聯絡店家。</div>`;
+    return `<div class="c62-pay-actions" data-c62-act="repay" style="margin:10px 0;font-size:13px;line-height:1.6"><button type="button" class="sub-btn" data-ref="${a(ref)}" data-no="${a(d.order_number)}" onclick="c62ShipRepay(this)">💚 ${label}</button><p style="color:#666;margin-top:6px">會重新確認訂單金額與付款狀態後，以 LINE Pay 付款同一張訂單；不會建立新訂單。</p></div>`;
+  }
+  return '';
+}
+let _c62ShipRepayBusy = false; // 保留名稱（舊版全域忙碌旗標）；改由 _c62ShipInflight 依訂單管理
+async function c62ShipRepay(btn) {
+  const ref = btn && btn.getAttribute('data-ref');
+  if (!ref) return;
+  if (_c62ShipInflight[ref]) { toast('付款頁建立中，請稍候，勿重複付款'); return; }
+  const sc = _c62ShipScope(ref); _c62ShipInflight[ref] = sc; _c62ShipLive.add(sc);
+  const old = btn.textContent; btn.disabled = true; btn.textContent = '確認付款狀態中…';
+  let nav = false;
+  try {
+    const r = await fetch(apiUrl('/api/linepay/request'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ order_uuid: ref, action_token: c62GetActionToken(ref) || undefined, member_session: _currentMemberSession() || undefined,
+      cancel_url: `${location.protocol}//${location.host}/line-shipping.html?store_id=${encodeURIComponent(STORE_ID)}&linepay=cancel` }) });
+    if (!_c62ShipScopeValid(sc)) return; // 舊回應：丟棄
+    const j = await r.json().catch(() => null);
+    if (!_c62ShipScopeValid(sc)) return;
+    if (j && j.success && j.payment_url) {
+      if (!_c62ShipScopeValid(sc)) return;
+      try { sessionStorage.setItem('c62_ship_repay_ref_' + STORE_ID, ref); } catch (e) {}
+      nav = true; location.href = j.payment_url; return;
+    }
+    if (j && j.error === 'ORDER_ACTION_FORBIDDEN') _c62ShipAuthDenied[ref] = _c62MemEpochNow();
+    toast(j ? ((j.message) || '目前無法重新付款，請稍後再試或聯絡店家') : '無法確認付款頁是否已建立，請稍後重新查詢付款狀態，勿重複付款');
+    c62ShipRequery(btn);
+  } catch (e) { if (_c62ShipScopeValid(sc)) toast('網路連線異常，無法確認付款頁是否已建立。請稍後重新查詢付款狀態，勿重複付款'); }
+  finally {
+    if (_c62ShipInflight[ref] === sc) delete _c62ShipInflight[ref];
+    _c62ShipLive.delete(sc);
+    if (!nav) { btn.disabled = false; btn.textContent = old; } // 只恢復本次操作自己的按鈕
+  }
+}
+async function c62ShipRequery(btn) {
+  const ref = btn && btn.getAttribute('data-ref'); const no = btn && btn.getAttribute('data-no');
+  if (!ref || !no) return;
+  const sc = _c62ShipScope(ref);
+  try {
+    const r = await apiGet(`/api/line-shipping/order/${encodeURIComponent(no)}?ref=${encodeURIComponent(ref)}`);
+    if (!_c62ShipScopeValid(sc)) return; // 過時查詢：不覆蓋目前畫面
+    if (!r || !r.success || !r.data) { toast('暫時無法取得付款狀態，請稍後再試'); return; }
+    document.querySelectorAll('[data-ship-pay-slot]').forEach((slot) => { if (slot.getAttribute('data-order-ref') === ref) slot.innerHTML = c62ShipPayActionsHTML(r.data); });
+    toast('付款狀態：' + ((r.data.payment_display && r.data.payment_display.label) || '已更新'));
+  } catch (e) { if (_c62ShipScopeValid(sc)) toast('暫時無法取得付款狀態，請稍後再試'); }
 }
 function openQueryFromSuccess() {
   document.getElementById('successScreen').classList.remove('show');
@@ -1388,6 +2308,7 @@ function renderShipOrderDetailHTML(d, opts) {
       <div class="od-row"><span class="od-label">物流單號</span><span class="od-val">${esc(d.tracking_number || '－')}</span></div>
       <div class="od-row"><span class="od-label">備註</span><span class="od-val">${esc(d.note || d.shipping_note || '－')}</span></div>
     </div>
+    <div data-ship-pay-slot="1" data-order-ref="${esc(d.order_ref || '')}">${c62ShipPayActionsHTML(d)}</div>
     ${trackBtn}`;
 }
 function bindShipDetailButtons(d, opts) {
@@ -1446,17 +2367,21 @@ async function loginMyOrders() {
   if (!phone) { toast('請輸入電話'); return; }
   await loadMyOrders(phone, name, true);
 }
+let _c54ShipSeq = 0; // R54.4／MBV2-HF1-C5.4：只套用最新一次查詢（切換帳號／重查時舊回應不覆蓋）
 function clearMyOrdersLogin() {
+  _c54ShipSeq++;
   localStorage.removeItem('line_shipping_customer_phone');
   localStorage.removeItem('line_shipping_customer_name');
   showMyOrdersLogin();
 }
 async function loadMyOrders(phone, name, save) {
   const body = document.getElementById('myOrdersBody');
+  const seq = ++_c54ShipSeq;
   body.innerHTML = '<div style="text-align:center;padding:40px;color:#888"><div class="spinner" style="margin:0 auto 8px"></div>載入中…</div>';
   try {
     const b = { phone }; if (name) b.customer_name = name;
     const res = await apiPost('/api/line-shipping/history', b);
+    if (seq !== _c54ShipSeq) return;
     if (!res.success) {
       body.innerHTML = `<div class="empty-hint"><div class="ei">📭</div><p>${esc(res.message || '查無宅配訂單')}</p><button class="sub-btn" style="margin:16px auto 0;max-width:240px" onclick="clearMyOrdersLogin()">重新輸入</button></div>`;
       return;
@@ -1469,7 +2394,7 @@ async function loadMyOrders(phone, name, save) {
     body.innerHTML = `<div style="padding:10px 16px;display:flex;justify-content:space-between;align-items:center"><span style="font-size:13px;color:#888">共 ${res.orders.length} 筆宅配訂單</span><button onclick="clearMyOrdersLogin()" style="font-size:12px;color:var(--sub);background:none;border:none;cursor:pointer">切換帳號</button></div>`
       + res.orders.map((o, i) => buildShipOrderCardHTML(o, i)).join('') + '<div style="height:20px"></div>';
   } catch (e) {
-    body.innerHTML = '<p style="color:#c62828;text-align:center;padding:40px">載入失敗，請重試</p>';
+    if (seq === _c54ShipSeq) body.innerHTML = '<p style="color:#c62828;text-align:center;padding:40px">載入失敗，請重試</p>';
   }
 }
 let _myOrdersCache = [];
@@ -1499,6 +2424,12 @@ function openShipOrderDetail(idx) {
 function backToMyOrders() {
   document.getElementById('shipDetailSheet').classList.remove('show');
 }
+// ASYNC_SCOPE：畫面切換 → 宅配付款畫面世代 +1，舊付款回應失效
+(function _c62WrapShipPayViews(){
+  ['openQuerySheet','closeSheet','queryOrder','openMyOrders','openShipOrderDetail','backToMyOrders','showSuccess','backToShop','openQueryFromSuccess'].forEach(function(n){
+    try{ const f=window[n]; if(typeof f!=='function' || f.__c62Wrapped) return; const w=function(){ _c62ShipInvalidate(); return f.apply(this, arguments); }; w.__c62Wrapped=true; window[n]=w; }catch(e){}
+  });
+})();
 
 init();
 </script>

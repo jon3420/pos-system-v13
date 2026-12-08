@@ -117,6 +117,26 @@ npm run dev
 
 ---
 
+## 二之一、Geo Intelligence 行政區分析
+
+老闆儀表板首頁的「🌍 Geo Intelligence」區塊，除了訪客／加購／結帳／完成訂單／成交率等 KPI，也提供「行政區排行榜」，可以看到每個行政區的表現、篩選特定縣市或行政區、依欄位排序、搜尋、展開查看該區域的完整轉換漏斗，並點擊行政區開啟詳情側欄。
+
+**選縣市／選行政區**：排行榜上方有兩個下拉選單，先選縣市（例如「桃園市」），行政區選單會自動更新成只顯示該縣市底下的行政區（例如「中壢區」「八德區」）；選好之後，KPI、Top 3、排行榜、建議動作會一起重新整理成篩選後的結果。切換縣市時會自動清掉不相容的行政區篩選；選回「全部縣市」則會回到未篩選的全店資料。
+
+**排序**：點擊表頭（訪客／加入購物車／開始結帳／完成訂單／成交率）依該欄位排序，再點一次會切換升冪／降冪（表頭旁的 ↑／↓ 會顯示目前方向）。「未知區域」（無法辨識行政區的訪客）永遠排在最後一列，不會因為數字大就排到第一名。
+
+**搜尋**：在搜尋框輸入行政區名稱的一部分（例如輸入「中壢」）就能立刻篩選出符合的行政區，不需要按 Enter，也不會另外打 API。
+
+**展開 Funnel**：點擊每一列前面的箭頭圖示，可以展開看該行政區的完整轉換路徑：訪客 → 加入購物車 → 開始結帳 → 完成訂單，再點一次收合。
+
+**開啟 Drawer**：點擊行政區名稱，會從右側滑出詳情面板，顯示該區域的完整數據、Geo Quality 狀態，以及跟這個區域相關的建議動作；沒有相關建議時會顯示「目前資料不足」，不會顯示假建議。按右上角關閉按鈕或按 Esc 鍵都可以關閉。
+
+**切換店家／日期**：跟儀表板其他區塊一樣，排行榜會自動套用目前登入的店家與目前選取的日期區間，切換店家或日期時會自動重新載入，不需要另外操作。
+
+> **關於「未知區域」**：訪客的 IP 位置或地址如果無法解析成具體的行政區，會被歸類成「未知區域」，誠實顯示在排行榜與相關統計中（不會被偷偷隱藏），但不會排進正常行政區的排行榜第一名，也不會參與「高意願區域」等排名比較。
+
+---
+
 ## 三、n8n 自動化設定
 
 ### 匯入 Workflow
@@ -346,4 +366,36 @@ MIGRATION_UPLOAD_LIMIT_MB=25
 ### 已知限制：上游 Proxy 層限制
 
 應用程式層（Express／body-parser）已支援可設定的上限（預設 25MB）。但 Zeabur 平台本身或其上游 reverse proxy／CDN，若另外設有更低的 body size 限制，仍可能在請求抵達 Node.js process 之前就先回應 413 —— 這屬於平台層設定，無法從應用程式程式碼層面確認或覆蓋，需要在實際部署環境用真實大小的搬家檔案（例如 9.92MB）實測才能確認。
+
+## 十二、Geo Intelligence — 全台行政區智慧分析（fix18-10-hotfix30-B5-R5.2-A）
+
+自 `fix18-10-hotfix30-B5-R5.2-A` 起，Geo Analytics 全面支援全台 22 縣市／
+368 鄉鎮市區（不只六都、不只桃園），核心模組：
+
+- **行政區 Dataset**：`data/taiwan-administrative-areas.json` +
+  `data/taiwan-administrative-areas.manifest.json`（來源、抓取日期、
+  SHA-256 checksum，見 manifest 內 `notes` 欄位完整說明）。
+- **County Code / Subdivision Code**：`utils/taiwanGeoNormalize.js` 提供
+  `resolveTaiwanAdministrativeArea()`、`normalizeCounty()`、
+  `normalizeSubdivision()`，把中文全形／台臺別名／英文名稱一律正規化成
+  官方縣市代碼（`county_code`）與鄉鎮市區代碼（`subdivision_code`）。
+- **Overview / Funnel / Fulfillment**：`GET /api/analytics/geo/overview`、
+  `/funnel`、`/fulfillment` 皆支援 `county_code`／`subdivision_code`
+  篩選，篩選後所有統計數字（不只是清單）都會一併重新計算。
+- **Alerts**：`GET /api/analytics/geo/alerts` 同時包含「進站來源」
+  （acquisition，例如 `traffic_waste`）與「履約」（fulfillment，例如
+  `delivery_cost_risk`）兩種類型的警示，每筆明確標記
+  `geo_context`，兩者不會互相覆蓋。
+- **Store Isolation**：所有 Geo API 皆已驗證跨店隔離，一家店永遠看不到另一
+  家店的資料。
+- **Business Area（商圈）**：`analytics_events` / `orders` 已預留
+  `business_area_code` / `business_area_name` 欄位（nullable，預設
+  NULL），**目前尚未正式啟用**——沒有 writer、沒有 reader、沒有 API、
+  沒有 UI，只是先佔位避免未來版本需要破壞性 migration。
+
+完整功能清單、API 支援矩陣、已知限制見：
+
+- `docs/R5.2-A-completion.md`（完整驗收文件）
+- `docs/RC1-release-notes.md`（RC1 封版說明）
+
 

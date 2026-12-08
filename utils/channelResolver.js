@@ -19,7 +19,7 @@ const ORDER_CHANNEL_LABELS = {
   pos: '店內 POS',
   line_takeout: 'LINE 外帶',
   line_delivery: 'LINE 外送',
-  shipping: '冷藏宅配',
+  shipping: '宅配',
   reservation: '預訂',
   unknown: '未知',
 };
@@ -81,6 +81,7 @@ function resolveOrderChannel(input) {
 const ORDER_CHANNEL_SQL_EXPR = `
   CASE
     WHEN COALESCE(fulfillment_type,'')='shipping' OR COALESCE(order_source,'')='line_shipping' OR COALESCE(order_mode,'')='shipping' THEN 'shipping'
+    WHEN COALESCE(order_mode,'')='reservation' OR COALESCE(fulfillment_type,'')='reservation' OR COALESCE(order_source,'')='reservation' THEN 'reservation'
     WHEN COALESCE(order_mode,'')='dine_in' THEN 'pos'
     WHEN COALESCE(order_mode,'') IN ('takeout','delivery') THEN
       CASE WHEN COALESCE(source,'pos')='pos' THEN 'pos'
